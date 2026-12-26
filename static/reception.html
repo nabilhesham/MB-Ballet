@@ -1532,13 +1532,20 @@ $('planGo').onclick = doPlanUpdate;
    ================================================================ */
 let doorHere = false;            /* is any lock configured at all? */
 let doorRooms = [];              /* the rooms with a lock, for the buttons */
+let doorNamed = false;           /* is there more than one room to mean? */
 
 async function doorReady(){
   try{
     const r = await (await fetch('/api/access/door')).json();
     doorHere = !!r.configured;
-    doorRooms = (r.studios || []).filter(s => s.door);
-  }catch(e){ doorHere = false; doorRooms = []; }
+    const all = r.studios || [];
+    doorRooms = all.filter(s => s.door);
+    /* Named by how many rooms the academy *has*, not how many have a lock.
+       With two rooms and a lock on one, a bare "Open door" reads as "open
+       the building" -- and the room without one is exactly the room
+       somebody is about to ask about. */
+    doorNamed = all.length > 1;
+  }catch(e){ doorHere = false; doorRooms = []; doorNamed = false; }
 
   /* No lock, no buttons and no line — the screen reverts to exactly what
      it was before the door was wired in, with nothing to explain. */
@@ -1549,7 +1556,7 @@ async function doorReady(){
   /* With one room there is one door and naming it is noise; with two,
      saying which is the whole point. A lock in .env and no rooms at all is
      the install this started as, and keeps its single button. */
-  const named = doorRooms.length > 1;
+  const named = doorNamed;
   const rooms = doorRooms.length ? doorRooms : [{id:null, name:'Open door'}];
   rooms.forEach(room => {
     const b = document.createElement('button');
@@ -1580,7 +1587,7 @@ function doorPop(ok, detail, room){
   /* Which door, when there is more than one to mean. Reception is being
      told to stop watching a corridor, and with two rooms "DOOR OPENED"
      does not say which one. */
-  const which = (room && doorRooms.length > 1) ? room.toUpperCase() : 'DOOR';
+  const which = (room && doorNamed) ? room.toUpperCase() : 'DOOR';
   $('doorHead').textContent = ok ? which + ' OPENED'
                                  : 'THE DOOR DID NOT OPEN';
   /* Shown verbatim, like the line: door.py writes the whole sentence and

@@ -420,11 +420,14 @@ def test_a_rooms_own_serial_beats_the_env_one(client, monkeypatch):
     assert seen == [("BK-TWO", "Studio 2")]
 
 
-def test_the_kiosk_is_told_which_lock_each_room_uses(client, monkeypatch):
+def test_once_one_room_is_named_a_blank_room_has_no_lock(client, monkeypatch):
     """
-    `source` is what stops the .env fallback being invisible: the Studios
-    screen prints it per row, so a room quietly opening another room's door
-    is a fact on screen rather than a discovery at a door.
+    **The .env fallback stops the moment locks are named per room.** With
+    Studio 2 on its own serial, a blank Studio 1 means there is no lock on
+    that door -- not that it opens whichever lock .env names, which by then
+    is Studio 2's neighbour's. The difference is "Open Studio 1" doing
+    nothing versus opening the wrong door, and only one of those is a
+    failure anybody can see.
     """
     a = client.academy
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK-FROM-ENV")
@@ -433,9 +436,32 @@ def test_the_kiosk_is_told_which_lock_each_room_uses(client, monkeypatch):
 
     rooms = {r["name"]: r for r in client.get("/api/access/door").json()["studios"]}
 
-    assert rooms["Studio 1"]["source"] == "env"
+    assert rooms["Studio 1"]["source"] == "none"
+    assert rooms["Studio 1"]["door"] is False
     assert rooms["Studio 2"]["source"] == "studio"
-    assert all(r["door"] for r in rooms.values())
+
+    # And nothing opens for the blank room, rather than the other's lock.
+    # Asked for real, down to door.py: no serial, and a sentence saying so.
+    r = client.post("/api/access/door/open",
+                    json={"studio_id": a.studio1}).json()
+    assert r["ok"] is False
+    assert r["detail"] == "No lock is set up for Studio 1 — open the door by hand"
+
+
+def test_the_fallback_still_covers_a_room_nobody_has_named(client, monkeypatch):
+    """
+    The other side of the same rule, and the reason it exists: while no
+    room has a lock of its own, every room goes on opening the one .env
+    names. That is the academy that has been running a single lock.
+    """
+    a = client.academy
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK-FROM-ENV")
+    for sid in (a.studio1, a.studio2):
+        a.repo.update("studios", sid, {"lock_serial": None})
+
+    rooms = {r["name"]: r for r in client.get("/api/access/door").json()["studios"]}
+
+    assert all(r["source"] == "env" and r["door"] for r in rooms.values())
 
 
 def test_a_room_with_no_lock_anywhere_offers_no_door(client, monkeypatch):
@@ -470,3 +496,125 @@ def test_the_already_checked_in_refusal_names_its_session(academy):
 
     assert again["code"] == "already_checked_in"
     assert again["session_id"] == first["session"]["id"]
+
+
+# ----------------------------------------------- the default is Studio 1
+#
+# A row in no room is the one state slot_conflict() cannot reason about: it
+# clashes with other roomless rows and nothing else, which is the double
+# booking the rule exists to prevent. So nothing that can carry a room is
+# written without one -- see access.default_studio().
+
+def test_a_class_created_with_no_room_lands_in_the_first_one(client):
+    a = client.academy
+    cid = client.post("/api/classes", json={"name": "Jazz"}).json()["id"]
+    assert a.repo.get("classes", cid)["studio_id"] == a.studio1
+
+
+def test_a_class_edit_that_omits_the_room_does_not_clear_it(client):
+    """
+    It used to write NULL straight through, so a save from any caller that
+    left the field out quietly un-placed the class -- and its next session
+    with it.
+    """
+    a = client.academy
+    cl = a.repo.get("classes", a.flex)
+    assert cl["studio_id"] == a.studio2
+
+    r = client.put(f"/api/classes/{a.flex}", json={"name": cl["name"]})
+
+    assert r.status_code == 200
+    assert a.repo.get("classes", a.flex)["studio_id"] is not None
+
+
+def test_a_session_of_a_roomless_class_still_gets_a_room(client):
+    """
+    The ladder's last rung. A class with no room cannot hand one down, and
+    the session must not be written without one anyway.
+    """
+    a = client.academy
+    a.repo.update("classes", a.ballet, {"studio_id": None})
+
+    sid = client.post("/api/sessions", json={
+        "class_id": a.ballet, "starts_at": db.now() + 40 * 86400,
+        "duration_hours": 1.0}).json()["id"]
+
+    assert a.repo.get("sessions", sid)["studio_id"] == a.studio1
+
+
+def test_a_term_of_a_roomless_class_still_gets_a_room(client):
+    a = client.academy
+    a.repo.update("classes", a.ballet, {"studio_id": None})
+
+    r = client.post("/api/sessions/repeat", json={
+        "class_id": a.ballet, "starts_at": db.now() + 60 * 86400,
+        "weeks": 2, "duration_hours": 1.0})
+
+    assert r.status_code == 200 and r.json()["created"] >= 1
+    made = a.repo.find("sessions", {"class_id": a.ballet,
+                                    "starts_at": {"gt": db.now() + 59 * 86400}})
+    assert made and all(s["studio_id"] == a.studio1 for s in made)
+
+
+def test_the_default_skips_an_archived_room(academy):
+    """
+    Active, not merely first. Placing a class into an archived room would
+    hide it from the forms the moment it was placed.
+    """
+    repo = academy.repo
+    repo.update("studios", academy.studio1, {"active": 0})
+    assert access.default_studio(repo) == academy.studio2
+
+
+def test_every_class_and_session_already_in_the_database_gets_a_room(academy):
+    """
+    The upgrade: the academy's own database predates studios, so every row
+    in it arrives with NULL. ensure_studios() places them in Studio 1, and
+    it is the same room every later write falls back to.
+    """
+    repo = academy.repo
+    repo.update_where("classes", {}, {"studio_id": None})
+    repo.update_where("sessions", {}, {"studio_id": None})
+
+    out = access.ensure_studios(repo)
+
+    assert out["placed"] > 0
+    home = access.default_studio(repo)
+    assert home == academy.studio1
+    assert not repo.find("classes", {"studio_id": None})
+    assert not repo.find("sessions", {"studio_id": None})
+    assert all(c["studio_id"] == home for c in repo.find("classes"))
+
+
+def test_the_first_room_is_given_the_lock_env_already_names(repo, monkeypatch):
+    """
+    Studio 1 is the room the academy's existing door is on, so it gets
+    that serial outright rather than reaching the same lock through the
+    `.env` fallback. Studio 2 is left empty: two rooms both falling back
+    would put the new room's button on the old room's door.
+    """
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
+    repo.delete_where("studios", {})
+
+    access.ensure_studios(repo)
+
+    one, two = repo.find("studios", sort=[("id", 1)])
+    assert one["name"] == "Studio 1" and one["lock_serial"] == "BK5433560"
+    assert two["name"] == "Studio 2" and two["lock_serial"] is None
+    # And because Studio 1 now holds one, Studio 2's blank is "no lock"
+    # rather than the .env fallback -- it must not open Studio 1's door.
+    any_own = access.any_room_has_a_lock(repo)
+    assert access.door_source(one["lock_serial"], any_own) == "studio"
+    assert access.door_source(two["lock_serial"], any_own) == "none"
+
+
+def test_with_no_lock_configured_at_all_neither_room_gets_one(repo, monkeypatch):
+    monkeypatch.delenv("EZVIZ_LOCK_SERIAL", raising=False)
+    repo.delete_where("studios", {})
+
+    access.ensure_studios(repo)
+
+    assert all(r["lock_serial"] is None for r in repo.find("studios"))
+    assert access.door_rooms(repo) == [
+        {"id": r["id"], "name": r["name"], "source": "none", "door": False}
+        for r in repo.find("studios", sort=[("name", 1), ("id", 1)])]

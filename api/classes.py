@@ -27,11 +27,28 @@ class ClassIn(BaseModel):
     # The room this class is normally taught in. A default that cascades
     # onto its upcoming sessions, exactly like instructor_id below -- and
     # unlike duration_hours, which deliberately does not; see update_class.
+    #
+    # Left out, it falls back to the first active room (Studio 1), not to
+    # NULL: a class in no room puts its sessions in no room, where
+    # slot_conflict() can see nothing to clash with -- see access.py.
     studio_id: Optional[int] = None
     # A default, not a lock: what a new session falls back to when no
     # instructor is chosen, and what every upcoming session's instructor is
     # overwritten to when this changes (see update_class below).
     instructor_id: Optional[int] = None
+
+
+# ---------------------------------------------------------------- helpers
+def _room(repo, studio_id):
+    """
+    The room to write: the one chosen, or the academy's first active room.
+
+    Never NULL where a row can carry one. A class in no room hands its
+    sessions no room either, and a session in no room clashes with nothing
+    -- which is the double booking slot_conflict() exists to prevent. See
+    access.default_studio().
+    """
+    return studio_id if studio_id is not None else access.default_studio(repo)
 
 
 # ---------------------------------------------------------------- routes
@@ -58,7 +75,7 @@ def create_class(body: ClassIn):
             "name": body.name, "description": body.description,
             "colour": body.colour, "duration_hours": body.duration_hours,
             "level": body.level, "instructor_id": body.instructor_id,
-            "studio_id": body.studio_id})}
+            "studio_id": _room(repo, body.studio_id)})}
     finally:
         repo.close()
 
@@ -67,6 +84,11 @@ def create_class(body: ClassIn):
 def update_class(clid: int, body: ClassIn):
     repo = data.connect()
     try:
+        # Resolved before the block, so the cascade below and the row it
+        # writes are given the same room. A save that left this out would
+        # otherwise *clear* the class's room, which is the one state
+        # slot_conflict() cannot reason about.
+        studio_id = _room(repo, body.studio_id)
         # The class and its cascade are one change: a run that set the
         # default and then failed to apply it would leave the sessions
         # disagreeing with the class they belong to.
@@ -75,7 +97,7 @@ def update_class(clid: int, body: ClassIn):
                 "name": body.name, "description": body.description,
                 "colour": body.colour, "duration_hours": body.duration_hours,
                 "level": body.level, "instructor_id": body.instructor_id,
-                "studio_id": body.studio_id})
+                "studio_id": studio_id})
             # The class's instructor is a default that cascades: every session
             # that hasn't happened yet is overwritten to match, whatever
             # instructor it had before — not just the ones with none. Past and
@@ -104,7 +126,7 @@ def update_class(clid: int, body: ClassIn):
             # hour -- two classes legitimately run at once in two rooms --
             # so a session that cannot move stays where it is and is named.
             # See access.restudio_sessions().
-            rooms = access.restudio_sessions(repo, clid, body.studio_id)
+            rooms = access.restudio_sessions(repo, clid, studio_id)
         return {"ok": True, "cascaded_sessions": cascaded,
                 "moved_sessions": rooms["moved"],
                 "studio_clashes": rooms["skipped"]}

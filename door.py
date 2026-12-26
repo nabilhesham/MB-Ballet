@@ -465,10 +465,17 @@ def open_door(serial: str = None, where: str = None) -> dict:
         return {"ok": ok, "detail": detail, "technical": technical,
                 "ms": int((time.perf_counter() - t0) * 1000)}
 
-    serial = serial or config.ezviz_serial()
+    # **The `.env` fallback applies only when no room was named.** `where`
+    # being set means the caller resolved a room, and access.door_target()
+    # has already applied whatever fallback that room is entitled to -- so
+    # a serial of None there means "no lock on this door", and falling back
+    # here would open a *different* room's. Without a room this is the
+    # argument-free call a one-room install makes, and `.env` is the answer.
+    serial = serial or (None if where else config.ezviz_serial())
     if not serial:
-        return done(False, f"No lock is set up for {where}" if where
-                    else "No door is set up")
+        return done(False,
+                    f"No lock is set up for {where} — open the door by hand"
+                    if where else "No door is set up")
 
     try:
         client = _client()

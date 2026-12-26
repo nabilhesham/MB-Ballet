@@ -43,6 +43,7 @@ def _counts(repo, studios):
     short today, but an N+1 written on a short list is still the shape this
     app does not keep (see tests/test_query_budget.py).
     """
+    any_own = access.any_room_has_a_lock(repo)
     homes, upcoming = {}, {}
     for c in repo.find("classes", {"active": 1}, fields=["id", "studio_id"]):
         homes[c["studio_id"]] = homes.get(c["studio_id"], 0) + 1
@@ -57,7 +58,7 @@ def _counts(repo, studios):
         # draws its buttons from (access.door_source), printed here per row
         # because a room with no serial quietly opening the `.env` lock is
         # the one thing about the fallback that must not be invisible.
-        st["lock"] = access.door_source(st["lock_serial"])
+        st["lock"] = access.door_source(st["lock_serial"], any_own)
     return studios
 
 
