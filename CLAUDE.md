@@ -1147,9 +1147,27 @@ system and everything else follows from it:
   and an ordinary column rather than something in `.env`: there is one per
   room now, a serial identifies a device and opens nothing on its own (see
   the door section), and the academy types it in on the Studios screen
-  rather than editing a file. Left blank, the room falls back to the lock
-  `.env` names — which is the upgrade path, and the Studios screen prints
-  which lock each room will use so the fallback is never invisible.
+  rather than editing a file. `ensure_studios()` names the lock `.env`
+  already carries on **Studio 1** when it creates the rooms, so the
+  existing door becomes that room's own and the new room starts honestly
+  empty — see the door section for why a blank second room must not reach
+  the first room's lock.
+
+  **Studio 1 is the default for everything**, through
+  `access.default_studio()`: the first *active* room. Four writes ask it —
+  creating a class, creating a session, repeating a term, and
+  `ensure_studios()` placing the rows of a database written before studios
+  existed — and they ask one function rather than each taking "the first
+  one", which would agree right up until somebody archived it. A class
+  created with no room gets Studio 1; a session gets its class's room, and
+  Studio 1 if the class somehow has none. **Nothing that can carry a room
+  is written without one**, because a row in no room is the one state
+  `slot_conflict()` cannot reason about.
+
+  A `PUT` that leaves the field out does not clear it either, for the same
+  reason: it used to write NULL straight through, so a save from any caller
+  that omitted the room quietly un-placed the class and its next session
+  with it.
 
   **A room is archived, not deleted, while anything names it**, and the
   last active one cannot be archived at all: every class and session needs
@@ -3068,21 +3086,40 @@ into a session and wants that room's door, the sidebar's buttons name a
 room directly. Sent neither, it opens the lock in `.env` — the call it used
 to be, and still the whole of a one-room install.
 
-**A room with no serial of its own falls back to the lock in `.env`**, and
-that fallback is the upgrade path rather than a convenience. An academy
-running one lock has its serial in `.env` and nowhere else; `ensure_studios()`
-then gives it two rooms with no serials at all, and without this the door
-would stop working on the start after the upgrade. With it, Studio 1 keeps
-opening the lock it always opened and only the new room needs anything
-typed in.
+**A room with no serial of its own falls back to the lock in `.env`, but
+only while no room has a lock of its own.** That scope is the whole of what
+keeps it an upgrade path rather than a trap.
 
-The cost is that a *third* room created later with its serial left blank
-would quietly open Studio 1's door. That is why the Studios screen prints
-which lock each room uses, per row — `own lock`, `lock from .env`, `no
-lock` — rather than only whether it has one: the fallback is a visible fact
-on the screen that owns it, not something to be discovered at a door.
-`access.door_source()` is that one rule, and both the screen and the kiosk
-read it.
+An academy running one lock has its serial in `.env` and nowhere else, so
+until somebody names locks per room every room should go on opening it —
+otherwise the door stops working on the start after the upgrade. The moment
+one room *is* named, a blank room means there is no lock on that door, not
+that it opens whichever lock `.env` happens to name, which by then is
+another room's.
+
+**That is the difference between "Open Studio 2" doing nothing and "Open
+Studio 2" opening Studio 1, and only one of those is a failure anybody can
+see.** The first version of this had the fallback apply unconditionally,
+and on the academy's own upgrade both new rooms read `lock from .env` —
+so the new room's button was wired to the old room's door, with nothing on
+screen to say so.
+
+Two things keep it on the safe side. `ensure_studios()` names the `.env`
+lock on Studio 1 as it creates the rooms, so the academy lands with one
+room explicitly on the existing door and the other honestly empty. And
+`access.door_source()` is the one rule all three screens read — the kiosk
+to decide whether to draw a button, the Studios list to print it per row
+(`own lock`, `lock from .env`, `no lock`), and `door_target()` to pick the
+serial from it, so what opens and what the screen says can never disagree.
+
+**`door.open_door()` does not re-apply the fallback either**, and that was
+a real hole: it took `serial or config.ezviz_serial()`, so a room resolved
+to "no lock" still reached `.env`'s. `where` being set is the signal that a
+caller resolved a room and whatever fallback that room was entitled to has
+already been applied — so a serial of None there is refused by name ("No
+lock is set up for Studio 2 — open the door by hand") rather than quietly
+opening the neighbour. Without a room it is still the argument-free call a
+one-room install makes, and `.env` is still the answer.
 
 **`configured()` is still one question with one answer: is a serial set?**
 There is deliberately no `DOOR_BACKEND` switch — "is a lock set up" is
@@ -3092,9 +3129,11 @@ for one fact eventually disagree. The route widens it from `.env` alone to
 no buttons, which is exactly how the screen behaved before the door existed.
 
 **The kiosk draws one button per room with a lock**, from the `studios` the
-door endpoint returns, and names them only when there is more than one:
-with one door "Open door" is complete and "Open Studio 1" is noise, and
-with two it is the whole point. The verdict panel names the room it opened
+door endpoint returns, and names them by **how many rooms the academy has**
+rather than how many have a lock. With one room "Open door" is complete and
+"Open Studio 1" is noise; with two rooms and a lock on only one, a bare
+"Open door" reads as "open the building" — and the room without a lock is
+exactly the room somebody is about to ask about. The verdict panel names the room it opened
 for the same reason — reception is being told to stop watching one of two
 corridors.
 

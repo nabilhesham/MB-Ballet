@@ -22,6 +22,20 @@ import repo as data
 router = APIRouter()
 
 
+def _room(repo, studio_id, cl):
+    """
+    Which room a session goes in: the one named, else its class's, else
+    the academy's first active room.
+
+    Three steps rather than two because the last one is what keeps the
+    NULL out. See access.default_studio(); the same ladder is in
+    api/classes.py for a class.
+    """
+    if studio_id is not None:
+        return studio_id
+    return cl["studio_id"] if cl["studio_id"] is not None else access.default_studio(repo)
+
+
 def _length(hours) -> float:
     """
     The one check on a session's length, so the two create paths and the edit
@@ -147,8 +161,11 @@ def create_session(body: SessionIn):
         instructor_id = body.instructor_id if body.instructor_id is not None else cl["instructor_id"]
         hours = _length(body.duration_hours)
         # No room named -> the class's, the same fallback the instructor
-        # takes. Naming one, even the other room, always wins.
-        studio_id = body.studio_id if body.studio_id is not None else cl["studio_id"]
+        # takes. Naming one, even the other room, always wins. And a class
+        # that somehow has none falls through to the academy's first active
+        # room rather than to NULL: a session in no room clashes with
+        # nothing, which is the double booking slot_conflict() prevents.
+        studio_id = _room(repo, body.studio_id, cl)
         # The check and the insert under one lock. Deferred, the slot could
         # be taken between deciding it was free and writing into it.
         with repo.begin():
@@ -176,7 +193,7 @@ def repeat_sessions(body: RepeatIn):
         base = datetime.fromtimestamp(body.starts_at)
         weekdays = body.weekdays or [base.weekday()]
         hours = _length(body.duration_hours)
-        studio_id = body.studio_id if body.studio_id is not None else cl["studio_id"]
+        studio_id = _room(repo, body.studio_id, cl)
         # A term is generated as one change. Each date is still
         # skipped individually on a clash, but a failure partway
         # through must not leave half a term behind.

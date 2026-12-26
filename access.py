@@ -2719,6 +2719,29 @@ def _sold_by_size(repo, product_id: int) -> dict:
 DEFAULT_STUDIOS = ("Studio 1", "Studio 2")
 
 
+def default_studio(repo):
+    """
+    The room anything unplaced belongs in: **the first active studio**,
+    which on the academy's own database is Studio 1.
+
+    One function because four writes need the same answer — creating a
+    class, creating a session, repeating a term, and `ensure_studios()`
+    placing the rows of a database written before studios existed. Four
+    copies of "the first one" would agree right up until somebody archived
+    it, which is exactly when being wrong matters.
+
+    **Active, not merely first.** Putting a class into an archived room
+    would hide it from the forms the moment it was placed, and the Studios
+    screen refuses to archive the last active room precisely so this always
+    has an answer. `None` only on a database with no studios at all, which
+    `ensure_studios()` makes impossible at startup — and the callers pass
+    it through rather than raising, because a room is not worth refusing a
+    class over.
+    """
+    rooms = repo.find("studios", {"active": 1}, sort=[("id", 1)], limit=1)
+    return rooms[0]["id"] if rooms else None
+
+
 def ensure_studios(repo) -> dict:
     """
     Give the academy its rooms, and put every class and session in one.
@@ -2746,15 +2769,27 @@ def ensure_studios(repo) -> dict:
     studios = repo.find("studios", sort=[("id", 1)])
     created = 0
     if not studios:
+        # **The first room is handed the lock `.env` already names**, and the
+        # second is left with none. Both would otherwise fall back to that
+        # same serial (see door_target), which is right for one room and
+        # wrong for two: Studio 2's button would open Studio 1's door, and
+        # nothing on screen would say so. Naming it on Studio 1 makes the
+        # existing lock that room's own and leaves the new room honestly
+        # empty until somebody types its serial in.
+        # `or None`: ezviz_serial() answers "" for unset, and storing that
+        # would give the room a lock_serial that is neither a serial nor
+        # absent -- the Studios screen would print an empty one.
+        serial = config.ezviz_serial() or None
         with repo.begin():
-            repo.insert_many("studios", [{"name": n} for n in DEFAULT_STUDIOS])
+            repo.insert_many("studios", [
+                {"name": n, "lock_serial": serial if i == 0 else None}
+                for i, n in enumerate(DEFAULT_STUDIOS)])
         studios = repo.find("studios", sort=[("id", 1)])
         created = len(studios)
 
-    # The room anything unplaced goes into. An active one for preference --
-    # putting a class into an archived room would hide it from the forms
-    # the moment it was placed.
-    home = next((r["id"] for r in studios if r["active"]), studios[0]["id"])
+    # The same room every other write falls back to, so a row placed here
+    # and a class created a minute later land in the same place.
+    home = default_studio(repo) or studios[0]["id"]
     placed = 0
     with repo.begin():
         for coll in ("classes", "sessions"):
@@ -2795,32 +2830,61 @@ def door_target(repo, studio_id=None, session_id=None) -> dict:
         if row:
             studio_id = row["studio_id"]
     room = repo.get("studios", studio_id) if studio_id else None
-    return {"serial": (room and room["lock_serial"]) or config.ezviz_serial(),
-            "name": room["name"] if room else None,
-            "studio_id": room["id"] if room else None}
+    if room is None:
+        # No room named at all -- the argument-free call this used to be,
+        # which is a one-room install and the lock `.env` names.
+        return {"serial": config.ezviz_serial(), "name": None, "studio_id": None}
+    # The serial follows the source, so what opens and what the Studios
+    # screen prints can never disagree.
+    source = door_source(room["lock_serial"], any_room_has_a_lock(repo))
+    serial = (room["lock_serial"] if source == "studio"
+              else config.ezviz_serial() if source == "env" else None)
+    return {"serial": serial, "name": room["name"], "studio_id": room["id"]}
 
 
-def door_source(lock_serial) -> str:
+def any_room_has_a_lock(repo) -> bool:
+    """Has anybody named a lock on a room yet? See door_source()."""
+    return repo.exists("studios", {"lock_serial": {"ne": None}})
+
+
+def door_source(lock_serial, any_own: bool) -> str:
     """
-    Which lock a room will actually open: `"studio"` is a serial typed into
-    that room, `"env"` is the `.env` fallback (see door_target()), `"none"`
-    is a room with no lock to open either way.
+    Which lock a room will actually open: `"studio"` is a serial named on
+    that room, `"env"` is the `.env` fallback, `"none"` is a room with no
+    lock to open either way.
 
-    One function because two screens print it -- the kiosk decides whether
-    to draw a button, the Studios list says per row which lock the room
-    uses -- and the fallback being invisible is the whole thing it guards
-    against.
+    **The `.env` fallback applies only while no room has a lock of its
+    own**, which is what keeps it an upgrade path rather than a trap. An
+    academy that has been running one lock has its serial in `.env` and
+    nowhere else, so until somebody names locks per room every room should
+    go on opening it. The moment one room *is* named, a blank room means
+    there is no lock on that door — not that it opens whichever lock `.env`
+    happens to name, which by then is another room's.
+
+    That is the difference between "Open Studio 2" doing nothing and "Open
+    Studio 2" opening Studio 1, and only one of those is a failure somebody
+    can see. `ensure_studios()` names the `.env` lock on Studio 1 when it
+    creates the rooms, so the academy lands on the safe side on the first
+    start and the new room is honestly empty until its serial is typed in.
+
+    One function because three screens read it: the kiosk decides whether
+    to draw a button, the Studios list prints it per row, and door_target()
+    picks the serial from it.
     """
-    return "studio" if lock_serial else "env" if config.ezviz_serial() else "none"
+    if lock_serial:
+        return "studio"
+    return "env" if (not any_own and config.ezviz_serial()) else "none"
 
 
 def door_rooms(repo) -> list:
     """The rooms the kiosk can offer a door for, and the lock each one uses."""
-    return [{"id": r["id"], "name": r["name"],
-             "source": door_source(r["lock_serial"]),
-             "door": door_source(r["lock_serial"]) != "none"}
-            for r in repo.find("studios", {"active": 1},
-                               sort=[("name", 1), ("id", 1)])]
+    any_own = any_room_has_a_lock(repo)
+    out = []
+    for r in repo.find("studios", {"active": 1}, sort=[("name", 1), ("id", 1)]):
+        source = door_source(r["lock_serial"], any_own)
+        out.append({"id": r["id"], "name": r["name"], "source": source,
+                    "door": source != "none"})
+    return out
 
 
 def ensure_stock_rows(repo) -> int:
