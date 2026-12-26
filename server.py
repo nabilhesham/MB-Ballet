@@ -138,6 +138,10 @@ async def _lifespan(app):
             print(f"  Created {rooms['created']} studio(s) to teach in.")
         if rooms["placed"]:
             print(f"  Put {rooms['placed']} class(es) and session(s) in a studio.")
+        if rooms["wired"]:
+            # Worth a line: it is the only place the .env serials reaching a
+            # room is visible, and it happens once per room ever.
+            print(f"  Gave {rooms['wired']} studio(s) the door lock .env names.")
 
         # Every session that ended while this was not running. The
         # end-of-session event is in-process, so an app that was off over a

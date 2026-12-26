@@ -586,6 +586,79 @@ def test_every_class_and_session_already_in_the_database_gets_a_room(academy):
     assert all(c["studio_id"] == home for c in repo.find("classes"))
 
 
+def test_both_locks_are_wired_from_env_by_room_name(repo, monkeypatch):
+    """
+    One serial per room, in room order. `.env` is where a new reception
+    laptop is set up, so both locks go there and each lands on its room.
+    """
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
+    repo.delete_where("studios", {})
+
+    out = access.ensure_studios(repo)
+
+    assert out["wired"] == 2
+    one, two = repo.find("studios", sort=[("id", 1)])
+    assert (one["name"], one["lock_serial"]) == ("Studio 1", "BK5433560")
+    assert (two["name"], two["lock_serial"]) == ("Studio 2", "BK5433491")
+    assert access.door_target(repo, studio_id=one["id"])["serial"] == "BK5433560"
+    assert access.door_target(repo, studio_id=two["id"])["serial"] == "BK5433491"
+
+
+def test_a_serial_added_to_env_later_reaches_a_room_that_already_exists(repo, monkeypatch):
+    """
+    **The case this runs on every start for.** The academy starts the new
+    version, gets two rooms with Studio 2 blank, and only then puts the new
+    lock in `.env`. Wiring at creation only would never reach it, and the
+    screen would be the sole way in -- which is not what "add it to .env"
+    means to anyone doing it.
+    """
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
+    monkeypatch.delenv("EZVIZ_LOCK_SERIAL_2", raising=False)
+    repo.delete_where("studios", {})
+    access.ensure_studios(repo)
+    assert repo.find_one("studios", {"name": "Studio 2"})["lock_serial"] is None
+
+    # ... the serial is added to .env and the app restarted.
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
+    out = access.ensure_studios(repo)
+
+    assert out["created"] == 0 and out["wired"] == 1
+    assert repo.find_one("studios", {"name": "Studio 2"})["lock_serial"] == "BK5433491"
+
+
+def test_env_never_overwrites_a_lock_set_on_the_screen(repo, monkeypatch):
+    """
+    The room's row is the truth. A key that kept reasserting itself would
+    silently undo a correction made on the Studios screen, which is the
+    two-switches-for-one-fact problem the door section warns about.
+    """
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
+    repo.delete_where("studios", {})
+    access.ensure_studios(repo)
+
+    # Reception corrects Studio 2 on the screen, .env still says otherwise.
+    two = repo.find_one("studios", {"name": "Studio 2"})
+    repo.update("studios", two["id"], {"lock_serial": "BK-CORRECTED"})
+    out = access.ensure_studios(repo)
+
+    assert out["wired"] == 0
+    assert repo.find_one("studios", {"name": "Studio 2"})["lock_serial"] == "BK-CORRECTED"
+
+
+def test_a_renamed_room_opts_out_of_the_env_seed(repo, monkeypatch):
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
+    monkeypatch.delenv("EZVIZ_LOCK_SERIAL", raising=False)
+    repo.delete_where("studios", {})
+    access.ensure_studios(repo)
+    two = repo.find_one("studios", {"name": "Studio 2"})
+    repo.update("studios", two["id"], {"name": "The big room", "lock_serial": None})
+
+    assert access.ensure_studios(repo)["wired"] == 0
+    assert repo.get("studios", two["id"])["lock_serial"] is None
+
+
 def test_the_first_room_is_given_the_lock_env_already_names(repo, monkeypatch):
     """
     Studio 1 is the room the academy's existing door is on, so it gets
@@ -594,6 +667,7 @@ def test_the_first_room_is_given_the_lock_env_already_names(repo, monkeypatch):
     would put the new room's button on the old room's door.
     """
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
+    monkeypatch.delenv("EZVIZ_LOCK_SERIAL_2", raising=False)
     repo.delete_where("studios", {})
 
     access.ensure_studios(repo)
@@ -609,6 +683,7 @@ def test_the_first_room_is_given_the_lock_env_already_names(repo, monkeypatch):
 
 
 def test_with_no_lock_configured_at_all_neither_room_gets_one(repo, monkeypatch):
+    monkeypatch.delenv("EZVIZ_LOCK_SERIAL_2", raising=False)
     monkeypatch.delenv("EZVIZ_LOCK_SERIAL", raising=False)
     repo.delete_where("studios", {})
 

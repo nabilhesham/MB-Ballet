@@ -58,6 +58,7 @@ def _write_env(tmp_path, text):
 FULL = """\
     ENTRY_SECRET=signs-every-card
     EZVIZ_LOCK_SERIAL=BK5433560
+    EZVIZ_LOCK_SERIAL_2=BK5433491
     EZVIZ_REGION=apiieu.ezvizlife.com
     EZVIZ_TERMINAL=academy phone
     EZVIZ_EMAIL=reception@example.com
@@ -133,6 +134,11 @@ def test_the_serial_and_the_region_do_travel(tmp_path):
     """
     keys, body = _bake(tmp_path)
     assert "EZVIZ_LOCK_SERIAL" in keys
+    # Both rooms' locks. A build carrying only the first is a binary whose
+    # second room has no door, which looks exactly like one built for a
+    # one-room academy -- the whole failure this split is about.
+    assert "EZVIZ_LOCK_SERIAL_2" in keys
+    assert "BK5433491" in body
     assert "EZVIZ_REGION" in keys
     assert "EZVIZ_TERMINAL" in keys
     assert "BK5433560" in body

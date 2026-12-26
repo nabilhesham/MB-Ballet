@@ -2719,6 +2719,41 @@ def _sold_by_size(repo, product_id: int) -> dict:
 DEFAULT_STUDIOS = ("Studio 1", "Studio 2")
 
 
+def _wire_locks(repo, studios) -> int:
+    """
+    Give a room with no lock the serial `.env` names for it, by room name:
+    `EZVIZ_LOCK_SERIAL` to Studio 1, `EZVIZ_LOCK_SERIAL_2` to Studio 2.
+    Returns how many were wired.
+
+    **Why `.env` seeds this when the lock lives on the room.** The academy's
+    existing door is configured there and nowhere else, so without this the
+    first start after the upgrade would leave every room blank and the door
+    would stop working. Putting the second serial beside it then keeps one
+    place to look when setting a reception laptop up, rather than a file for
+    one lock and a screen for the other.
+
+    **It fills a blank, never overwrites.** The room's row is the truth and
+    the Studios screen is where a lock is changed -- a key that kept
+    reasserting itself would be the two-switches-for-one-fact problem the
+    door section warns about, and would silently undo a correction made on
+    the screen. So this runs on **every** start rather than only at
+    creation, which is what makes adding `EZVIZ_LOCK_SERIAL_2` to a laptop
+    that has already started the new version work: restart and the blank
+    room picks it up. Once a room has a serial, `.env` can say what it likes.
+
+    Matched by name, so a renamed room opts out -- at which point its lock
+    is the screen's business, which is the right answer anyway.
+    """
+    want = dict(zip(DEFAULT_STUDIOS, config.ezviz_serials()))
+    wired = 0
+    for r in studios:
+        serial = want.get(r["name"])
+        if serial and not r["lock_serial"]:
+            repo.update("studios", r["id"], {"lock_serial": serial})
+            wired += 1
+    return wired
+
+
 def default_studio(repo):
     """
     The room anything unplaced belongs in: **the first active studio**,
@@ -2769,23 +2804,14 @@ def ensure_studios(repo) -> dict:
     studios = repo.find("studios", sort=[("id", 1)])
     created = 0
     if not studios:
-        # **The first room is handed the lock `.env` already names**, and the
-        # second is left with none. Both would otherwise fall back to that
-        # same serial (see door_target), which is right for one room and
-        # wrong for two: Studio 2's button would open Studio 1's door, and
-        # nothing on screen would say so. Naming it on Studio 1 makes the
-        # existing lock that room's own and leaves the new room honestly
-        # empty until somebody types its serial in.
-        # `or None`: ezviz_serial() answers "" for unset, and storing that
-        # would give the room a lock_serial that is neither a serial nor
-        # absent -- the Studios screen would print an empty one.
-        serial = config.ezviz_serial() or None
         with repo.begin():
-            repo.insert_many("studios", [
-                {"name": n, "lock_serial": serial if i == 0 else None}
-                for i, n in enumerate(DEFAULT_STUDIOS)])
+            repo.insert_many("studios", [{"name": n} for n in DEFAULT_STUDIOS])
         studios = repo.find("studios", sort=[("id", 1)])
         created = len(studios)
+
+    # Each room's own lock, from the serials `.env` names for them. Fills a
+    # blank only, so the Studios screen always wins -- see _wire_locks().
+    wired = _wire_locks(repo, studios)
 
     # The same room every other write falls back to, so a row placed here
     # and a class created a minute later land in the same place.
@@ -2795,7 +2821,7 @@ def ensure_studios(repo) -> dict:
         for coll in ("classes", "sessions"):
             placed += repo.update_where(coll, {"studio_id": None},
                                         {"studio_id": home})
-    return {"created": created, "placed": placed}
+    return {"created": created, "placed": placed, "wired": wired}
 
 
 def door_target(repo, studio_id=None, session_id=None) -> dict:

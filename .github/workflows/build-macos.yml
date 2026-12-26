@@ -213,6 +213,11 @@ jobs:
           # does the Mongo URI, which carries a password.)
           EZVIZ_EMAIL: ${{ secrets.EZVIZ_EMAIL }}
           EZVIZ_LOCK_SERIAL: ${{ secrets.EZVIZ_LOCK_SERIAL || vars.EZVIZ_LOCK_SERIAL }}
+          # The second room's lock. Same either-tab rule, same reason: it is
+          # a device id, not a credential. Left unset, a two-room academy
+          # builds with a door on Studio 1 only, and Studio 2's serial is
+          # typed in on the Studios screen instead.
+          EZVIZ_LOCK_SERIAL_2: ${{ secrets.EZVIZ_LOCK_SERIAL_2 || vars.EZVIZ_LOCK_SERIAL_2 }}
           EZVIZ_REGION: ${{ secrets.EZVIZ_REGION || vars.EZVIZ_REGION }}
           EZVIZ_TERMINAL: ${{ secrets.EZVIZ_TERMINAL || vars.EZVIZ_TERMINAL }}
           BACKEND: ${{ inputs.backend }}
@@ -245,8 +250,9 @@ jobs:
             echo "Re-run with the backend input set to 'mongo' for a hosted build."
           fi
 
-          if [ -n "$EZVIZ_LOCK_SERIAL" ]; then
-            printf 'EZVIZ_LOCK_SERIAL=%s\n' "$EZVIZ_LOCK_SERIAL" >> .env
+          if [ -n "$EZVIZ_LOCK_SERIAL" ] || [ -n "$EZVIZ_LOCK_SERIAL_2" ]; then
+            [ -n "$EZVIZ_LOCK_SERIAL" ] && printf 'EZVIZ_LOCK_SERIAL=%s\n' "$EZVIZ_LOCK_SERIAL" >> .env
+            [ -n "$EZVIZ_LOCK_SERIAL_2" ] && printf 'EZVIZ_LOCK_SERIAL_2=%s\n' "$EZVIZ_LOCK_SERIAL_2" >> .env
             [ -n "$EZVIZ_REGION" ]   && printf 'EZVIZ_REGION=%s\n' "$EZVIZ_REGION" >> .env
             [ -n "$EZVIZ_TERMINAL" ] && printf 'EZVIZ_TERMINAL=%s\n' "$EZVIZ_TERMINAL" >> .env
             if [ -n "$EZVIZ_EMAIL" ]; then
@@ -262,8 +268,9 @@ jobs:
             echo "the door. Without the .bind the first unlock looks the"
             echo "phone up again and may pick a different terminal."
           else
-            echo "Baking: NO DOOR. EZVIZ_LOCK_SERIAL is set neither as a"
-            echo "secret nor as a repository variable, so this binary will"
+            echo "Baking: NO DOOR. Neither EZVIZ_LOCK_SERIAL nor"
+            echo "EZVIZ_LOCK_SERIAL_2 is set as a secret or as a"
+            echo "repository variable, so this binary will"
             echo "not open the lock, and the kiosk will show no door line"
             echo "and no Open door button."
           fi
@@ -285,8 +292,9 @@ jobs:
         # the log either way.
         env:
           EZVIZ_LOCK_SERIAL: ${{ secrets.EZVIZ_LOCK_SERIAL || vars.EZVIZ_LOCK_SERIAL }}
+          EZVIZ_LOCK_SERIAL_2: ${{ secrets.EZVIZ_LOCK_SERIAL_2 || vars.EZVIZ_LOCK_SERIAL_2 }}
         run: |
-          if [ -z "$EZVIZ_LOCK_SERIAL" ]; then
+          if [ -z "$EZVIZ_LOCK_SERIAL" ] && [ -z "$EZVIZ_LOCK_SERIAL_2" ]; then
             echo "No serial baked, so there is no door to check."
             exit 0
           fi
@@ -504,9 +512,16 @@ jobs:
             echo
             echo "### The door"
             echo
-            if [ -n "${{ secrets.EZVIZ_LOCK_SERIAL || vars.EZVIZ_LOCK_SERIAL }}" ]; then
-              echo 'This binary can unlock the academy'"'"'s EZVIZ lock on a check-in,'
-              echo 'and the kiosk shows an **Open door** button.'
+            if [ -n "${{ secrets.EZVIZ_LOCK_SERIAL || vars.EZVIZ_LOCK_SERIAL }}" ] \
+               || [ -n "${{ secrets.EZVIZ_LOCK_SERIAL_2 || vars.EZVIZ_LOCK_SERIAL_2 }}" ]; then
+              echo 'This binary can unlock the academy'"'"'s EZVIZ locks on a check-in,'
+              echo 'and the kiosk shows an **Open door** button per room.'
+              echo
+              echo 'A serial here is only a **seed**: on first start it is written onto'
+              echo 'the matching room (`EZVIZ_LOCK_SERIAL` to Studio 1,'
+              echo '`EZVIZ_LOCK_SERIAL_2` to Studio 2) and after that the lock lives on'
+              echo 'the room, changed on the **Studios** screen. A room that already has'
+              echo 'a serial is never overwritten.'
               echo
               echo '**It needs the saved EZVIZ session beside it.** Copy'
               echo '`.ezviz_token.json` (and `.ezviz_token.json.bind` if you have one)'
@@ -518,9 +533,10 @@ jobs:
               echo 'the kiosk just says the door needs setting up again, and reception'
               echo 'opens it by hand.'
             else
-              echo 'This binary has **no door**: `EZVIZ_LOCK_SERIAL` is set neither as'
-              echo 'a secret nor as a repository variable, so the kiosk shows no door'
-              echo 'line and no **Open door** button. Check-ins are unaffected.'
+              echo 'This binary has **no door**: neither `EZVIZ_LOCK_SERIAL` nor'
+              echo '`EZVIZ_LOCK_SERIAL_2` is set as a secret or a repository variable,'
+              echo 'so the kiosk shows no door line and no **Open door** button.'
+              echo 'Check-ins are unaffected.'
               echo
               echo 'Add it under Settings -> Secrets and variables -> Actions — either'
               echo 'tab works — and re-run. `EZVIZ_PASSWORD` is deliberately never'
