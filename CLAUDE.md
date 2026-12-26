@@ -362,12 +362,17 @@ identity.py       What makes two client records the same person: the mobile
                   them.
 tokens.py         Signed token issue/parse. HMAC-SHA256. No I/O.
 access.py         Access rules: verify / check_in / undo / swap_and_check_in,
-                  and the end-of-session event (session_ended,
+                  the end-of-session event (session_ended,
                   settle_due_sessions, seconds_to_next_end) -- the only
-                  thing in the app that writes an absence.
-door.py           The smart lock. configured() and open_door(), which never
-                  raises -- the door is a step after the check-in, never a
-                  gate on it. See the door section below.
+                  thing in the app that writes an absence -- and the rooms
+                  (ensure_studios, restudio_sessions, door_target).
+door.py           The smart locks, one per room. configured() and
+                  open_door(serial), which never raises -- the door is a
+                  step after the check-in, never a gate on it. Which lock
+                  is an argument: access.door_target() turns a session or
+                  a studio into a serial, because that is a question about
+                  the timetable and this module knows only EZVIZ. See the
+                  door section below.
 cards.py          Member card PNG generation, and cards.issue() --
                   credential + PNG + stamped URL in one step, shared by
                   the profile's Issue/Reissue and the desk renewal.
@@ -378,15 +383,17 @@ server.py         FastAPI app, paths, the lifespan handler, cache policy,
                   live in api/, business rules live in access.py.
 api/              One router module per resource, wired into server.py with
                   ordinary static imports (clients.py, plans.py,
-                  classes.py, instructors.py, sessions.py, access_routes.py,
-                  dashboard.py, images.py, appointments.py, products.py).
+                  classes.py, instructors.py, studios.py, sessions.py,
+                  access_routes.py, dashboard.py, images.py,
+                  appointments.py, products.py).
 sheets.py         Readers for the academy's Excel workbooks. Parsing only, no I/O.
 frontend/         React admin source (Vite, plain JS + .jsx). See Stack above
                   for the build-once-commit-the-output model.
   src/views/       One file per route: Dashboard, Calendar, Classes,
-                   ClassDetail, Instructors, InstructorDetail, Cards, Sessions,
-                   SessionDetail, Clients, ClientDetail, Appointments,
-                   Products, ProductDetail (+ the three Archived* lists).
+                   ClassDetail, Instructors, InstructorDetail, Studios,
+                   Cards, Sessions, SessionDetail, Clients, ClientDetail,
+                   Appointments, Products, ProductDetail (+ the four
+                   Archived* lists).
   src/modals/      Every modal, one file each, imported by the view(s) that
                    open it. There is no AddStudents: booking is done from
                    the client's profile, not the session — see below.
@@ -1114,17 +1121,43 @@ screen the laptop exists for, and the sidebar links back.
 ## Data model
 
 ```
-instructors ─< sessions >─ classes
-     │            │
-     │            └──< bookings >── clients ──< subscriptions
-     │                                  └──< credentials (one per class)
-     └──< instructor_hours
+studios ──< classes >── instructors
+   │          │              │
+   └──< sessions >───────────┘
+            │
+            └──< bookings >── clients ──< subscriptions
+                                  └──< credentials (one per class)
+instructors ──< instructor_hours
 ```
 
 **A booking is one paid slot.** Buying a 12-session plan creates 12 bookings
 immediately, each pointing at a specific session. This is the centre of the
 system and everything else follows from it:
 
+- **studios** are the rooms. The academy has two, Studio 1 and Studio 2,
+  and which room a class is in is what lets two classes be taught at the
+  same hour — see `access.slot_conflict()`, scoped to a studio for exactly
+  that reason. `access.ensure_studios()` creates them on a database that
+  has none and puts every unplaced class and session in the first, which
+  is both a fresh install and the academy's own database before this
+  existed; it runs on every start and is idempotent, the same shape and
+  for the same reason as `ensure_stock_rows()`.
+
+  **`lock_serial` is the EZVIZ serial of the lock on that room's door**,
+  and an ordinary column rather than something in `.env`: there is one per
+  room now, a serial identifies a device and opens nothing on its own (see
+  the door section), and the academy types it in on the Studios screen
+  rather than editing a file. Left blank, the room falls back to the lock
+  `.env` names — which is the upgrade path, and the Studios screen prints
+  which lock each room will use so the fallback is never invisible.
+
+  **A room is archived, not deleted, while anything names it**, and the
+  last active one cannot be archived at all: every class and session needs
+  a room and the forms have nothing to offer without one, so an academy
+  with no active studio is a state no screen could get itself out of.
+  Archiving one that classes still name is allowed and says how many — the
+  rows keep pointing at it, the timetable is unchanged and the room still
+  holds its slots; it simply stops being offered when scheduling.
 - **classes** are the offering, at the granularity the roster sheets use:
   "Ballet Level 8", "Ballet Grade 6", "Evening Flexibility". One block of a
   roster sheet is one class. They carry a duration, a colour and a level.
@@ -1153,6 +1186,34 @@ system and everything else follows from it:
   instructor. `api/classes.py`'s `update_class` is the one place that
   cascade happens; `create_session`/`repeat_sessions` are the two places the
   fallback is read. Past and cancelled sessions are never touched by either.
+- **classes.studio_id is a default that cascades**, exactly like
+  `instructor_id` above and deliberately unlike `duration_hours` below:
+  a new session falls back to it, and every upcoming session is moved
+  there when it changes. `access.restudio_sessions()` is that cascade.
+
+  **The difference from the length is what the number means.** A session's
+  length decides when it closes and when its no-shows are written off, so
+  moving it from a screen that is not about any one session changes
+  attendance behind reception's back — which is why that cascade was taken
+  out. A room does none of that: it changes where a class is taught, which
+  is a fact reception can see on the timetable, and "I have moved this
+  class to Studio 2" is the ordinary thing somebody means by editing the
+  class.
+
+  **A session that cannot move is named rather than forced**, the same
+  treatment repeating a term gives a taken evening. The target room may
+  already be busy at that hour — two classes legitimately run at once in
+  *different* rooms, so moving one into the other's room is exactly how a
+  clash appears — and laying them over each other would hand back the
+  double booking `slot_conflict()` exists to prevent. The session stays
+  where it is and the save says so. Sessions accepted in one pass are
+  tested against each other too, so a class with two overlapping sessions
+  in different rooms cannot have both moved into one.
+- **sessions.studio_id is the room a dated session is actually in**, and
+  the thing `slot_conflict()` compares. It is inherited from the class
+  when the session is created and overwritten by the cascade above, but
+  editable on the session itself: a makeup class moved to the other room
+  is one row, not a change to the class.
 - **classes.duration_hours does not cascade, and that is the correction.**
   It is the length a session of this class *usually* runs — the value the
   session form offers and the figure on the class page — and nothing on the
@@ -1896,13 +1957,37 @@ it should remove the other eleven and say why the twelfth stayed. Bookings
 are deleted directly, so like `delete_session` it must refresh the expiry of
 every plan that funded them.
 
-**One session at a time, academy-wide.** A slot that is taken is taken,
-whatever class wants it: `access.slot_conflict()` is the single answer to
-"is this free?", and `create_session`, `edit_session`, `repeat_sessions` and
-un-cancelling via `set_session_status` all ask it. Intervals are half-open,
-so 15:01–16:01 and 16:01–17:00 are fine — back-to-back is how a timetable is
-built, and only a real overlap is refused. A cancelled session occupies
-nothing, so cancelling is how reception frees a slot up.
+**One session at a time per room, which used to be per academy.**
+`access.slot_conflict()` is the single answer to "is this free?", and
+`create_session`, `edit_session`, `repeat_sessions` and un-cancelling via
+`set_session_status` all ask it. Intervals are half-open, so 15:01–16:01 and
+16:01–17:00 are fine — back-to-back is how a timetable is built, and only a
+real overlap is refused. A cancelled session occupies nothing, so cancelling
+is how reception frees a slot up.
+
+**The room is part of the question, and that is the change the second
+studio forced.** Academy-wide was the right rule while there was one room:
+whatever was running, nothing ran beside it. The academy has two now, and
+the whole reason for the second is that two classes can be taught at
+once — a rule that still refused the second would have made the room
+useless, which is the one outcome buying it cannot have been for.
+
+So `studio_id` is a **required** argument rather than an optional one: a
+conflict check that forgets which room it is asking about silently answers
+about the wrong one, and this guards every create, edit, repeat and
+un-cancel. A refusal names the room for the same reason — "that slot is
+taken" stopped being the whole answer the day the other room might be free
+at the same hour, and reception has nothing to do about a refusal that does
+not say which door was busy.
+
+**A session in no room clashes with other roomless sessions and nothing
+else**, which is not a state meant to arise: `access.ensure_studios()` puts
+every class and session in a room at startup, including the rows of a
+database written before studios existed. It is written that way because the
+alternative — a NULL studio matching *everything* — would refuse a
+legitimate booking, and because a NULL matching *nothing* is the double
+booking the rule exists to prevent. Placing the rows is what makes the
+question moot.
 
 The rule applies to past datetimes too, deliberately: a slot that has been
 and gone is still a slot. **`seed.py` does not call it.** The academy's own
@@ -2445,12 +2530,12 @@ attendance are never touched. This is the one archive path that cascades a
 delete into another table on its own; client and instructor archiving do not
 touch sessions this way.
 
-**Instructors, classes and clients all have an archived list with a restore
-path.** `GET /api/{resource}?status=archived` and
+**Instructors, classes, studios and clients all have an archived list with
+a restore path.** `GET /api/{resource}?status=archived` and
 `POST /api/{resource}/{id}/unarchive` back an "Archived" view for each,
 reachable from a plain button beside "New instructor" / "New class" / "New
-client" — never the sidebar, which is the convention any future
-archived-list screen should follow.
+studio" / "New client" — never the sidebar, which is the convention any
+future archived-list screen should follow.
 
 `/api/clients`'s `status` is the one that carries two jobs: `"archived"`
 picks which half of the list to read, while `"attention"` filters *within*
@@ -2968,11 +3053,50 @@ MANUAL CHECK-IN swap, and the sidebar button. And it is still never a gate —
 `locked()` does not know about it, the panel appears after the check-in is
 recorded, and a check-in is never waiting on it.
 
-**`configured()` is one question with one answer: is `EZVIZ_LOCK_SERIAL`
-set?** There is deliberately no `DOOR_BACKEND` switch — "is a lock set up"
-is already answered by whether the settings are in `.env`, and two switches
-for one fact eventually disagree. Unset, the kiosk shows no door line and no
-button, which is exactly how the screen behaved before the door existed.
+**There is a lock on each room, and which one to open is an argument.**
+The academy has two: Studio 1 keeps the lock that was already set up, and
+Studio 2 has the one bought with it (an EZVIZ DL05, like the first). One
+EZVIZ account, one cached session, one bind — two locks on one account is
+the ordinary arrangement, and the only thing that differs between them is
+the serial in the unlock payload.
+
+`door.py` is therefore handed a serial and knows nothing about rooms;
+`access.door_target()` is what turns a **session** or a **studio** into
+one, because that is a question about the timetable. Two ways in because
+the two callers hold different halves: the kiosk has just checked somebody
+into a session and wants that room's door, the sidebar's buttons name a
+room directly. Sent neither, it opens the lock in `.env` — the call it used
+to be, and still the whole of a one-room install.
+
+**A room with no serial of its own falls back to the lock in `.env`**, and
+that fallback is the upgrade path rather than a convenience. An academy
+running one lock has its serial in `.env` and nowhere else; `ensure_studios()`
+then gives it two rooms with no serials at all, and without this the door
+would stop working on the start after the upgrade. With it, Studio 1 keeps
+opening the lock it always opened and only the new room needs anything
+typed in.
+
+The cost is that a *third* room created later with its serial left blank
+would quietly open Studio 1's door. That is why the Studios screen prints
+which lock each room uses, per row — `own lock`, `lock from .env`, `no
+lock` — rather than only whether it has one: the fallback is a visible fact
+on the screen that owns it, not something to be discovered at a door.
+`access.door_source()` is that one rule, and both the screen and the kiosk
+read it.
+
+**`configured()` is still one question with one answer: is a serial set?**
+There is deliberately no `DOOR_BACKEND` switch — "is a lock set up" is
+already answered by whether there is a serial anywhere, and two switches
+for one fact eventually disagree. The route widens it from `.env` alone to
+"or any room has one"; with nothing at all the kiosk shows no door line and
+no buttons, which is exactly how the screen behaved before the door existed.
+
+**The kiosk draws one button per room with a lock**, from the `studios` the
+door endpoint returns, and names them only when there is more than one:
+with one door "Open door" is complete and "Open Studio 1" is noise, and
+with two it is the whole point. The verdict panel names the room it opened
+for the same reason — reception is being told to stop watching one of two
+corridors.
 
 **Every path that spends a slot opens the door**, which today is the
 automatic check-in after a scan or a lookup, and the MANUAL CHECK-IN swap. A
@@ -2992,6 +3116,9 @@ locked door while reception worked out that the only thing left was to get up
 and open it by hand. The code is the only thing `reception.html` branches on,
 exactly as with MANUAL CHECK-IN, and `tests/test_access.py` holds that the
 refusal still carries it — losing it is a door that silently stops opening.
+It also carries `session_id`, because with a lock on each room "open the
+door" is not a complete instruction: the kiosk needs the session they are
+already in to know which room to open.
 
 **No other refusal gets it, and the reasons are not interchangeable.** A
 revoked card, a frozen plan, an unpaid one and "nothing of theirs runs today"

@@ -36,6 +36,11 @@ function sessionColumns(selected, toggle) {
       cell: r => hrs(r.duration_hours),
     },
     {
+      label: 'STUDIO', className: 'mute', hideSm: true,
+      sortValue: r => r.studio_name || '',
+      cell: r => r.studio_name || '—',
+    },
+    {
       label: 'ATTENDED', className: 'num', sortValue: r => (r.booked ? r.attended / r.booked : 0),
       cell: r => `${r.attended}/${r.booked}`,
     },
@@ -109,14 +114,16 @@ export default function Sessions() {
   const past = shown.filter(ended).slice().reverse();
 
   const openRepeat = async () => {
-    const [classes, instructors] = await Promise.all([api('/classes'), api('/instructors')]);
+    const [classes, instructors, studios] = await Promise.all([
+      api('/classes'), api('/instructors'), api('/studios')]);
     if (!classes.length) return toast('Create a class first', 'bad');
-    open(<RepeatSessions classes={classes} instructors={instructors} onSaved={reload} />);
+    open(<RepeatSessions classes={classes} instructors={instructors} studios={studios} onSaved={reload} />);
   };
   const openSchedule = async () => {
-    const [classes, instructors] = await Promise.all([api('/classes'), api('/instructors')]);
+    const [classes, instructors, studios] = await Promise.all([
+      api('/classes'), api('/instructors'), api('/studios')]);
     if (!classes.length) return toast('Create a class first', 'bad');
-    open(<SessionForm classes={classes} instructors={instructors} onSaved={reload} />);
+    open(<SessionForm classes={classes} instructors={instructors} studios={studios} onSaved={reload} />);
   };
 
   const toggle = id => setSelected(s => {

@@ -434,9 +434,11 @@
          lock is configured. Safe under the existing model for the same
          reason every other screen here is -- the server answers on
          127.0.0.1 only, from a laptop behind the counter. -->
-    <button class="btn sm" id="doorBtn"
-            style="width:100%;justify-content:center;margin-top:8px;display:none">
-      Open door</button>
+    <!-- One button per room with a lock, filled in by doorReady(). A
+         single room keeps the one button it always had; two rooms get two,
+         because "open the door" stopped being a complete instruction the
+         day the second lock went on. -->
+    <div id="doorBtns"></div>
 </aside>
 
 <!-- Whether the lock opened, in a sentence nobody has to go looking for.
@@ -1161,7 +1163,11 @@ function show(r, opts){
      revoked card, a frozen plan, an unpaid one and "nothing of theirs runs
      today" are all cases where the door staying shut is the answer. The code
      is the only thing branched on, exactly as with MANUAL CHECK-IN above. */
-  else if(!r.granted && r.code === 'already_checked_in') openDoor();
+  else if(!r.granted && r.code === 'already_checked_in'){
+    /* The refusal names the session they are already in, which is how
+       this knows which room's door to open -- see access._decide(). */
+    openDoor({session_id: r.session_id});
+  }
 
   refresh();
 }
@@ -1222,6 +1228,9 @@ async function openSwap(){
 
 async function doSwapCheckIn(){
   if(!swapPick.to || !swapPick.from || !current) return;
+  /* The session they are being moved into, held before the panel is torn
+     down: it is what names the room whose door opens below. */
+  const landedOn = swapPick.to;
   $('swapGo').disabled = true;
   const r = await (await fetch('/api/access/swap-checkin', {method:'POST',
     headers:{'Content-Type':'application/json'},
@@ -1250,7 +1259,7 @@ async function doSwapCheckIn(){
        through — so it opens the door too. Every path that spends a slot
        does; a client let in by one door and not the other is the kind of
        difference nobody can explain at the counter. */
-    openDoor();
+    openDoor({session_id: landedOn});
   }else{
     $('reason').textContent = r.error || 'Could not check them in';
     $('swapGo').disabled = false;
@@ -1515,19 +1524,47 @@ $('planGo').onclick = doPlanUpdate;
    as they did before this existed — which is why the failure is an amber
    line down here and not a change to the verdict above.
 
-   One call, no arguments (see POST /api/access/door/open), so the automatic
-   unlock and the Open door button in the sidebar are the same request.
+   The call names which door (see POST /api/access/door/open) and the two
+   ways of naming one are the two halves the callers hold: a check-in has a
+   *session*, whose room is looked up server-side, and a sidebar button has
+   a *studio*. Sent neither it still opens the lock in .env, which is the
+   one-room install it used to be.
    ================================================================ */
-let doorHere = false;            /* is a lock configured at all? */
+let doorHere = false;            /* is any lock configured at all? */
+let doorRooms = [];              /* the rooms with a lock, for the buttons */
 
 async function doorReady(){
   try{
     const r = await (await fetch('/api/access/door')).json();
     doorHere = !!r.configured;
-  }catch(e){ doorHere = false; }
-  /* No lock, no button and no line — the screen reverts to exactly what it
-     was before the door was wired in, with nothing to explain. */
-  $('doorBtn').style.display = doorHere ? 'inline-flex' : 'none';
+    doorRooms = (r.studios || []).filter(s => s.door);
+  }catch(e){ doorHere = false; doorRooms = []; }
+
+  /* No lock, no buttons and no line — the screen reverts to exactly what
+     it was before the door was wired in, with nothing to explain. */
+  const host = $('doorBtns');
+  host.innerHTML = '';
+  if(!doorHere) return;
+
+  /* With one room there is one door and naming it is noise; with two,
+     saying which is the whole point. A lock in .env and no rooms at all is
+     the install this started as, and keeps its single button. */
+  const named = doorRooms.length > 1;
+  const rooms = doorRooms.length ? doorRooms : [{id:null, name:'Open door'}];
+  rooms.forEach(room => {
+    const b = document.createElement('button');
+    b.className = 'btn sm';
+    b.style.cssText = 'width:100%;justify-content:center;margin-top:8px';
+    b.textContent = named ? ('Open ' + room.name) : 'Open door';
+    b.onclick = () => openDoor({studio_id: room.id});
+    host.appendChild(b);
+  });
+}
+
+/* Every button at once: the unlock is in flight and a second press would
+   be a second unlock of a door that is already opening. */
+function doorBusy(on){
+  [...$('doorBtns').children].forEach(b => { b.disabled = on; });
 }
 
 function doorSay(text, cls){
@@ -1539,8 +1576,13 @@ function doorSay(text, cls){
 /* The popup is the same answer as the line above, said loudly. Both, not
    one or the other: the line is where it stays while the client is on
    screen, and this is what gets noticed. */
-function doorPop(ok, detail){
-  $('doorHead').textContent = ok ? 'DOOR OPENED' : 'THE DOOR DID NOT OPEN';
+function doorPop(ok, detail, room){
+  /* Which door, when there is more than one to mean. Reception is being
+     told to stop watching a corridor, and with two rooms "DOOR OPENED"
+     does not say which one. */
+  const which = (room && doorRooms.length > 1) ? room.toUpperCase() : 'DOOR';
+  $('doorHead').textContent = ok ? which + ' OPENED'
+                                 : 'THE DOOR DID NOT OPEN';
   /* Shown verbatim, like the line: door.py writes the whole sentence and
      ends it in what to do about it. On success there is nothing to do, so
      the sentence is dropped rather than padded out. */
@@ -1552,27 +1594,29 @@ function doorPopClose(){ $('doorPop').className = ''; }
 const doorPopOpen = () => $('doorPop').classList.contains('on');
 $('doorOk').onclick = doorPopClose;
 
-async function openDoor(){
+/* `which` names the door: {session_id} from a check-in, {studio_id} from a
+   sidebar button, or nothing at all for a one-room install. */
+async function openDoor(which){
   if(!doorHere) return;
-  const btn = $('doorBtn');
-  btn.disabled = true;
+  doorBusy(true);
   doorPopClose();
   doorSay('opening the door…');
   let r;
   try{
-    r = await (await fetch('/api/access/door/open', {method:'POST'})).json();
+    r = await (await fetch('/api/access/door/open', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(which || {})})).json();
   }catch(e){ r = {ok:false,
                   detail:'The app could not be reached — open the door by hand'}; }
-  btn.disabled = false;
+  doorBusy(false);
   /* Shown verbatim: door.py writes the whole sentence, ending in what to
      do about it. `technical` is deliberately not read here -- the route
      logs that, and a code on the kiosk is a code nobody can act on. */
   doorSay(r.detail || (r.ok ? 'Door opened' : 'The door did not open'),
           r.ok ? 'ok' : 'bad');
-  doorPop(!!r.ok, r.detail);
+  doorPop(!!r.ok, r.detail, r.studio);
   r.ok ? beepOk() : beepWarn();
 }
-$('doorBtn').onclick = openDoor;
 
 async function doCheckIn(){
   /* The auto path disables the button before calling in, so "already
@@ -1619,7 +1663,7 @@ async function doCheckIn(){
        before the screen updates: the confirmation above is already on
        screen, and the unlock is two cloud round trips that reception should
        not be watching a frozen panel through. */
-    openDoor();
+    openDoor({session_id: current.session ? current.session.id : null});
     if(r.sessions_remaining === 0){
       $('reason').textContent = 'That was their last session — offer a renewal';
     }

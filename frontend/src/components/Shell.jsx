@@ -20,6 +20,10 @@ const NAV = [
       { to: '/classes', icon: '◇', label: 'Classes' },
       { to: '/sessions', icon: '▤', label: 'Sessions' },
       { to: '/instructors', icon: '◐', label: 'Instructors' },
+      // The rooms. Under TEACHING rather than a group of their own: a
+      // studio is where a class happens, and which room it is in is the
+      // thing that decides whether two classes can share an hour.
+      { to: '/studios', icon: '▧', label: 'Studios' },
     ],
   },
   {

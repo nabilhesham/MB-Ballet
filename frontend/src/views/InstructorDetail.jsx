@@ -25,6 +25,11 @@ function sessionColumns() {
       label: 'LENGTH', className: 'mute', hideSm: true, sortValue: r => r.duration_hours,
       cell: r => hrs(r.duration_hours),
     },
+    {
+      label: 'STUDIO', className: 'mute', hideSm: true,
+      sortValue: r => r.studio_name || '',
+      cell: r => r.studio_name || '—',
+    },
     { label: 'ATTENDED', className: 'num', sortValue: r => r.attended, cell: r => r.attended },
     {
       label: 'STATUS', sortValue: r => r.status,

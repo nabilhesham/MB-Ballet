@@ -290,15 +290,48 @@ def test_creating_a_session_sets_its_end(client):
 
 
 def test_creating_a_session_in_a_taken_slot_is_refused(client):
-    """One session at a time, academy-wide."""
+    """
+    One session at a time **in one room**. Both of these name Studio 1
+    explicitly, because the fixture's two classes live in different rooms
+    and the overlap is only a clash when they are asking for the same one.
+    """
+    a = client.academy
     client.post("/api/sessions", json={
-        "class_id": client.academy.ballet, "starts_at": at(4, 11),
-        "duration_hours": 1.5})
+        "class_id": a.ballet, "starts_at": at(4, 11),
+        "duration_hours": 1.5, "studio_id": a.studio1})
     clash = client.post("/api/sessions", json={
-        "class_id": client.academy.flex, "starts_at": at(4, 11, 30),
-        "duration_hours": 1.0})
+        "class_id": a.flex, "starts_at": at(4, 11, 30),
+        "duration_hours": 1.0, "studio_id": a.studio1})
     assert clash.status_code == 400
     assert "already taken" in clash.json()["detail"]
+    assert "Studio 1" in clash.json()["detail"], clash.json()
+
+
+def test_the_same_slot_in_the_other_room_is_allowed(client):
+    """
+    The second room's whole purpose, through the route reception uses. The
+    old rule was academy-wide and would have refused this.
+    """
+    a = client.academy
+    first = client.post("/api/sessions", json={
+        "class_id": a.ballet, "starts_at": at(5, 11),
+        "duration_hours": 1.5, "studio_id": a.studio1})
+    assert first.status_code == 200, first.text
+    second = client.post("/api/sessions", json={
+        "class_id": a.flex, "starts_at": at(5, 11, 30),
+        "duration_hours": 1.0, "studio_id": a.studio2})
+    assert second.status_code == 200, second.text
+
+
+def test_a_session_takes_its_class_s_room_when_none_is_named(client):
+    """The same fallback the instructor takes -- see api/sessions.py."""
+    a = client.academy
+    made = client.post("/api/sessions", json={
+        "class_id": a.flex, "starts_at": at(6, 11), "duration_hours": 1.0})
+    assert made.status_code == 200, made.text
+    row = client.get(f"/api/sessions/{made.json()['id']}").json()
+    assert row["studio_id"] == a.studio2
+    assert row["studio_name"] == "Studio 2"
 
 
 def test_a_back_to_back_session_is_allowed(client):

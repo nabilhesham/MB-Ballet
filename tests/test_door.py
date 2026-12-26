@@ -535,7 +535,7 @@ def test_the_door_endpoint_names_the_file_it_looks_for(client, monkeypatch):
     # The session's *contents* never leave: a path is not a credential, and
     # this one grants door access.
     assert set(r) == {"configured", "library", "token_file", "also_accepted",
-                      "using", "bind_file", "session"}
+                      "using", "bind_file", "session", "studios"}
 
 
 def test_the_endpoint_answers_whether_the_library_is_installed(client, ez,
@@ -632,18 +632,26 @@ def test_a_failed_unlock_is_still_a_200(client, monkeypatch):
     recorded, and a 500 would make a spent slot look like a failed
     request."""
     monkeypatch.setattr(door, "open_door",
-                        lambda: {"ok": False, "detail": "nope", "ms": 3})
+                        lambda *a: {"ok": False, "detail": "nope", "ms": 3})
     r = client.post("/api/access/door/open")
     assert r.status_code == 200
     assert r.json()["ok"] is False
 
 
-def test_the_open_call_takes_no_arguments(client, monkeypatch):
-    """Which is what lets the manual button and the automatic unlock after a
-    check-in be the same request rather than two that can drift."""
+def test_the_open_call_still_works_with_no_arguments(client, monkeypatch):
+    """
+    It used to take none at all, which is what made the manual button and
+    the automatic unlock after a check-in one request rather than two that
+    could drift. With a lock on each room it has to say which — but sent
+    nothing it still opens the lock in `.env`, which is the one-room
+    install and every existing one.
+    """
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
     seen = []
     monkeypatch.setattr(door, "open_door",
-                        lambda: (seen.append(1), {"ok": True, "detail": "Door opened",
-                                                  "ms": 1})[1])
+                        lambda serial=None, where=None: (
+                            seen.append((serial, where)),
+                            {"ok": True, "detail": "Door opened", "ms": 1})[1])
     assert client.post("/api/access/door/open").json()["ok"] is True
-    assert len(seen) == 1
+    # The .env serial, and no room to name.
+    assert seen == [("BK5433560", None)]

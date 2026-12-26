@@ -35,6 +35,7 @@ from api.clients import router as clients_router
 from api.plans import router as plans_router
 from api.instructors import router as instructors_router
 from api.classes import router as classes_router
+from api.studios import router as studios_router
 from api.sessions import router as sessions_router
 from api.access_routes import router as access_router
 from api.dashboard import router as dashboard_router
@@ -128,6 +129,16 @@ async def _lifespan(app):
         if shelved:
             print(f"  Gave {shelved} product(s) a shelf to be counted on.")
 
+        # The academy's rooms, and a room for anything that has none. Same
+        # shape and the same reason as the two steps above: idempotent, and
+        # here rather than in db.migrate() because migrate() only ever runs
+        # against SQLite. See access.ensure_studios().
+        rooms = access.ensure_studios(starter)
+        if rooms["created"]:
+            print(f"  Created {rooms['created']} studio(s) to teach in.")
+        if rooms["placed"]:
+            print(f"  Put {rooms['placed']} class(es) and session(s) in a studio.")
+
         # Every session that ended while this was not running. The
         # end-of-session event is in-process, so an app that was off over a
         # class has an end nobody acted on -- and nothing settles on a read
@@ -192,6 +203,7 @@ app.include_router(clients_router)
 app.include_router(plans_router)
 app.include_router(instructors_router)
 app.include_router(classes_router)
+app.include_router(studios_router)
 app.include_router(sessions_router)
 app.include_router(access_router)
 app.include_router(dashboard_router)

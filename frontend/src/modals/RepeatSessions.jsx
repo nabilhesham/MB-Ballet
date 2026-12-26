@@ -13,7 +13,9 @@ function localInput() {
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 /** Builds a term timetable in one go — used from Calendar, Sessions and ClassDetail. */
-export default function RepeatSessions({ presetClassId, classes, instructors, onSaved }) {
+export default function RepeatSessions({
+  presetClassId, classes, instructors, studios = [], onSaved,
+}) {
   const { close } = useModal();
   const toast = useToast();
 
@@ -35,6 +37,19 @@ export default function RepeatSessions({ presetClassId, classes, instructors, on
     () => classes.find(c => c.id === initialClassId)?.duration_hours ?? 1.5,
   );
   const [lengthTyped, setLengthTyped] = useState(false);
+  // The room the whole term goes into. A field rather than a number taken
+  // quietly off the class for the same reason the length is one: this
+  // writes up to ninety-six sessions, and a date taken in the *other* room
+  // is not taken for this one, so which room it is changes what gets
+  // skipped.
+  const [studioId, setStudioId] = useState(
+    () => {
+      const k = classes.find(c => c.id === initialClassId);
+      return k?.studio_id != null ? String(k.studio_id)
+        : (studios[0] ? String(studios[0].id) : '');
+    },
+  );
+  const [studioTyped, setStudioTyped] = useState(false);
 
   const toggleDay = i => setDays(d => (d.includes(i) ? d.filter(x => x !== i) : [...d, i]));
 
@@ -44,6 +59,7 @@ export default function RepeatSessions({ presetClassId, classes, instructors, on
     const k = classes.find(c => c.id === id);
     setInstructorId(k?.instructor_id != null ? String(k.instructor_id) : '');
     if (k && !lengthTyped) setDuration(k.duration_hours);
+    if (k && !studioTyped && k.studio_id != null) setStudioId(String(k.studio_id));
   };
 
   const save = async () => {
@@ -57,6 +73,7 @@ export default function RepeatSessions({ presetClassId, classes, instructors, on
         starts_at: Math.floor(new Date(start).getTime() / 1000),
         weeks: Number(weeks), weekdays: days,
         duration_hours: Number(duration),
+        studio_id: studioId === '' ? null : Number(studioId),
       } });
       close();
       // A term is generated in one go, so a clash is reported rather than
@@ -96,9 +113,21 @@ export default function RepeatSessions({ presetClassId, classes, instructors, on
           <input type="number" value={weeks} min="1" max="52" onChange={e => setWeeks(e.target.value)} />
         </div>
       </div>
-      <label>LENGTH (HOURS)</label>
-      <input type="number" step="0.25" min="0.25" value={duration}
-             onChange={e => { setLengthTyped(true); setDuration(e.target.value); }} />
+      <div className="fieldrow">
+        <div>
+          <label>LENGTH (HOURS)</label>
+          <input type="number" step="0.25" min="0.25" value={duration}
+                 onChange={e => { setLengthTyped(true); setDuration(e.target.value); }} />
+        </div>
+        <div>
+          <label>STUDIO</label>
+          <select value={studioId}
+                  onChange={e => { setStudioTyped(true); setStudioId(e.target.value); }}>
+            {!studios.length && <option value="">— no studios yet —</option>}
+            {studios.map(st => <option key={st.id} value={st.id}>{st.name}</option>)}
+          </select>
+        </div>
+      </div>
       <label>DAYS (LEAVE EMPTY FOR THE SAME WEEKDAY)</label>
       <div className="row">
         {DAYS.map((d, i) => (

@@ -15,6 +15,7 @@ it.
 import time
 from datetime import date, datetime, timedelta, time as _t
 
+import config
 import db
 import images
 import identity
@@ -103,14 +104,28 @@ def ends_at_of(starts_at: int, duration_hours: float) -> int:
     return int(starts_at + duration_hours * 3600)
 
 
-def slot_conflict(repo, starts_at: int, duration_hours: float, exclude_id: int = None):
+def slot_conflict(repo, starts_at: int, duration_hours: float, studio_id,
+                  exclude_id: int = None):
     """
-    The session already occupying this slot, or None.
+    The session already occupying this slot **in this studio**, or None.
 
-    One session at a time, academy-wide — the rule is on the level of the app,
-    not of a class or an instructor: whatever is running, nothing else runs
-    beside it. Checked here rather than at each call site so create, edit,
-    repeat and un-cancel cannot drift apart on what "taken" means.
+    **One session at a time per room, which used to be per academy.** That
+    was the right rule while there was one room: whatever was running,
+    nothing ran beside it. The academy has two now, and the whole reason for
+    the second is that two classes can be taught at once — so a rule that
+    still refused the second would make the room useless. The room is
+    therefore part of the question, and it is a required argument rather
+    than an optional one: a conflict check that forgets which room it is
+    asking about silently answers about the wrong one, and it guards every
+    create, edit, repeat and un-cancel.
+
+    Checked here rather than at each call site so those four cannot drift
+    apart on what "taken" means.
+
+    `studio_id` of None is its own room for this purpose — it clashes with
+    other unplaced sessions and with nothing else. That state is not meant
+    to occur: `access.ensure_studios()` gives every class and session a room
+    at startup, including the rows of a database that predates studios.
 
     Intervals are half-open. A session ending at 16:01 and one starting at
     16:01 do not clash, because back-to-back is how a timetable is built; only
@@ -126,11 +141,11 @@ def slot_conflict(repo, starts_at: int, duration_hours: float, exclude_id: int =
     hold overlaps the UI would now refuse to create.
     """
     return repo.slot_conflict(starts_at, ends_at_of(starts_at, duration_hours),
-                              exclude_id=exclude_id)
+                              studio_id, exclude_id=exclude_id)
 
 
 def repeat_sessions(repo, class_id: int, instructor_id, candidates: list,
-                    duration_hours: float) -> dict:
+                    duration_hours: float, studio_id=None) -> dict:
     """
     Create a whole term's sessions, checking every candidate date against the
     same two rules one-at-a-time creation uses, in three round trips instead
@@ -152,6 +167,9 @@ def repeat_sessions(repo, class_id: int, instructor_id, candidates: list,
       until the end, so accepted slots are accumulated and tested against
       alongside the pre-existing ones. Without this a term could lay two
       sessions over each other.
+    - **All of it is scoped to one studio**, the same way slot_conflict() is:
+      the whole term goes into one room, so a date taken in the other room
+      is not taken for this one.
     - **A clash skips one date, never the batch.** One taken evening in week
       seven must not cost the other eleven.
     """
@@ -166,11 +184,13 @@ def repeat_sessions(repo, class_id: int, instructor_id, candidates: list,
         "sessions", {"class_id": class_id, "starts_at": {"in": candidates}},
         fields=["id", "starts_at"])}
 
-    # 2. Everything that could overlap the span, academy-wide. Same predicate
-    #    as repo.slot_conflict(), widened from one slot to the whole term.
-    #    The ends_at comparison picks up filters.py's automatic null guard,
-    #    so a NULL ends_at occupies nothing here exactly as it does there.
+    # 2. Everything that could overlap the span **in this studio**. Same
+    #    predicate as repo.slot_conflict(), widened from one slot to the
+    #    whole term. The ends_at comparison picks up filters.py's automatic
+    #    null guard, so a NULL ends_at occupies nothing here exactly as it
+    #    does there.
     existing = repo.find("sessions", {"status": {"ne": "cancelled"},
+                                      "studio_id": studio_id,
                                       "starts_at": {"lt": span_to},
                                       "ends_at": {"gt": span_from}})
 
@@ -196,7 +216,7 @@ def repeat_sessions(repo, class_id: int, instructor_id, candidates: list,
         occupied.append((ts, end, -1, class_id))
         made.append({"class_id": class_id, "instructor_id": instructor_id,
                      "starts_at": ts, "duration_hours": duration_hours,
-                     "ends_at": end})
+                     "ends_at": end, "studio_id": studio_id})
 
     # 3. One insert for the term. Mongo allocates the whole id block with a
     #    single counter increment (repo/mongo/__init__.py).
@@ -210,18 +230,111 @@ def repeat_sessions(repo, class_id: int, instructor_id, candidates: list,
     if clashes:
         names = {c["id"]: c["name"] for c in repo.find(
             "classes", {"id": {"in": sorted({c["class_id"] for c in clashes})}})}
+    # One lookup for the room too: every clash here is in the studio the term
+    # is being written into, so there is only ever one name to find.
+    room = repo.get("studios", studio_id) if (clashes and studio_id) else None
     return {"created": len(made),
-            "skipped": [slot_taken_message({**c, "class_name": names.get(c["class_id"])})
+            "skipped": [slot_taken_message({**c, "class_name": names.get(c["class_id"]),
+                                            "studio_name": room["name"] if room else None})
                         for c in clashes]}
 
 
+def restudio_sessions(repo, class_id: int, studio_id) -> dict:
+    """
+    Move this class's upcoming sessions into the room the class now says.
+
+    **The studio cascades where the length deliberately does not**, and the
+    difference is what the number means. A session's length decides when it
+    closes and when its no-shows are written off, so moving it from a screen
+    that is not about any one session changes attendance behind reception's
+    back -- that is why `relength_sessions()` was taken out. A room does
+    none of that: it changes where a class is taught, which is a fact
+    reception can see on the timetable, and "I have moved this class to
+    Studio 2" is the ordinary thing somebody means by editing the class.
+
+    **A session that cannot move is named rather than forced**, the same
+    treatment repeating a term gives a taken evening. The target room may
+    already be busy at that hour -- two classes legitimately run at once in
+    *different* rooms, so moving one into the other's room is exactly how a
+    clash appears -- and laying them over each other would hand back the
+    double booking slot_conflict() exists to prevent. The session stays
+    where it is, and the save says so.
+
+    One read of the target room over the span, not one per session, and
+    sessions accepted here are tested against each other: a class with two
+    overlapping sessions in *different* rooms cannot have both moved into
+    one. Same shape as repeat_sessions(), for the same reason.
+    """
+    if studio_id is None:
+        return {"moved": 0, "skipped": []}
+    mine = [r for r in repo.find("sessions",
+                                 {"class_id": class_id, "status": "scheduled",
+                                  "starts_at": {"gt": db.now()}})
+            if r["studio_id"] != studio_id]
+    if not mine:
+        return {"moved": 0, "skipped": []}
+    mine.sort(key=lambda r: (r["starts_at"], r["id"]))
+    span_from = min(r["starts_at"] for r in mine)
+    span_to = max(session_end(r) for r in mine)
+
+    # What already holds the target room across that span. Same predicate as
+    # repo.slot_conflict(), widened from one slot to the whole run.
+    occupied = [(r["starts_at"], session_end(r), r["id"], r["class_id"])
+                for r in repo.find("sessions",
+                                   {"status": {"ne": "cancelled"},
+                                    "studio_id": studio_id,
+                                    "starts_at": {"lt": span_to},
+                                    "ends_at": {"gt": span_from}})]
+    moved, clashes = [], []
+    for r in mine:
+        start, end = r["starts_at"], session_end(r)
+        # Half-open, matching repo.slot_conflict(); never against itself.
+        hits = [o for o in occupied
+                if o[0] < end and o[1] > start and o[2] != r["id"]]
+        if hits:
+            clashes.append((r, min(hits, key=lambda o: (o[0], o[2]))))
+            continue
+        occupied.append((start, end, r["id"], class_id))
+        moved.append(r["id"])
+
+    if moved:
+        repo.update_where("sessions", {"id": {"in": moved}},
+                          {"studio_id": studio_id})
+
+    names, room = {}, repo.get("studios", studio_id)
+    if clashes:
+        names = {c["id"]: c["name"] for c in repo.find(
+            "classes", {"id": {"in": sorted({c[3] for _, c in clashes})}})}
+    return {"moved": len(moved),
+            "skipped": [_kept_studio_message(r, c, names.get(c[3]),
+                                             room["name"] if room else None)
+                        for r, c in clashes]}
+
+
+def _kept_studio_message(row, clash, clash_name, room_name) -> str:
+    """Why one session did not move rooms, in plain language."""
+    starts = time.localtime(row["starts_at"])
+    return (f"{time.strftime('%a %d %b', starts)} "
+            f"{time.strftime('%H:%M', starts)} stayed put — "
+            f"{room_name or 'that room'} already has "
+            f"{clash_name or 'another class'} then")
+
+
 def slot_taken_message(row) -> str:
-    """One sentence a receptionist can act on, worded the same everywhere."""
+    """
+    One sentence a receptionist can act on, worded the same everywhere.
+
+    It names the **room**, because with two of them "that slot is taken" is
+    no longer the whole answer: the other studio may well be free at the
+    same hour, and a refusal that does not say which room was full gives
+    reception nothing to do about it.
+    """
     starts = time.localtime(row["starts_at"])
     ends = time.localtime(session_end(row))
+    where = f" in {row['studio_name']}" if row.get("studio_name") else ""
     return (f"{time.strftime('%a %d %b', starts)} "
-            f"{time.strftime('%H:%M', starts)}–{time.strftime('%H:%M', ends)} "
-            f"is already taken by {row['class_name']}")
+            f"{time.strftime('%H:%M', starts)}–{time.strftime('%H:%M', ends)}"
+            f"{where} is already taken by {row['class_name']}")
 
 
 # ---------------------------------------------------------------- plans
@@ -881,7 +994,13 @@ def _decide(repo, client, cred, base, t, rows, sub):
         # to make them wait at a locked door either.
         return _deny(f"Already checked in today for {done['class_name']}",
                      detail="nothing was deducted", severity="warn",
-                     code="already_checked_in", checked_in_at=when, **base)
+                     code="already_checked_in", checked_in_at=when,
+                     # Which session they are already in, so the kiosk can
+                     # open *that room's* door. This refusal is the one that
+                     # opens a door (see the note above), and with a lock on
+                     # each room "open the door" is no longer a complete
+                     # instruction -- it has to say which.
+                     session_id=done["session_id"], **base)
 
     # The card's own plan: freezing the ballet plan must not turn away a
     # client arriving for the flexibility class she is paid up in. Passed in
@@ -2586,6 +2705,122 @@ def _sold_by_size(repo, product_id: int) -> dict:
         key = _size_key(sale["size"])
         out[key] = out.get(key, 0) + int(sale["qty"] or 0)
     return out
+
+
+# ------------------------------------------------------------------ studios
+#
+# The academy has two rooms, and which one a class is in is what lets two
+# classes be taught at the same hour -- see slot_conflict(), which is scoped
+# to a studio for exactly that reason.
+#
+# The rooms a new install starts with. Named rather than numbered because
+# that is what reception calls them, and both are editable from the Studios
+# screen afterwards.
+DEFAULT_STUDIOS = ("Studio 1", "Studio 2")
+
+
+def ensure_studios(repo) -> dict:
+    """
+    Give the academy its rooms, and put every class and session in one.
+
+    Two steps, both idempotent, both run on every start:
+
+    * **Create the default rooms when there are none at all.** A fresh
+      install and the academy's own database before this change look the
+      same here, and neither can schedule anything until a room exists.
+    * **Place anything unplaced.** Every class and session whose
+      `studio_id` is NULL is moved into the first room. That is the rows of
+      a database written before studios existed, and it is a repair rather
+      than a one-shot migration: a NULL studio is not a legitimate state,
+      because slot_conflict() compares rooms and a session in no room
+      clashes with nothing -- which would silently give back the double
+      booking the rule exists to prevent.
+
+    **A startup step rather than a `db.migrate()` one**, for the reason
+    written beside `ensure_stock_rows()`: `migrate()` only ever runs against
+    SQLite and the academy's database may be on Atlas, and this goes through
+    `repo`, so it works on whichever backend is configured.
+
+    Returns what it did, for the startup banner.
+    """
+    studios = repo.find("studios", sort=[("id", 1)])
+    created = 0
+    if not studios:
+        with repo.begin():
+            repo.insert_many("studios", [{"name": n} for n in DEFAULT_STUDIOS])
+        studios = repo.find("studios", sort=[("id", 1)])
+        created = len(studios)
+
+    # The room anything unplaced goes into. An active one for preference --
+    # putting a class into an archived room would hide it from the forms
+    # the moment it was placed.
+    home = next((r["id"] for r in studios if r["active"]), studios[0]["id"])
+    placed = 0
+    with repo.begin():
+        for coll in ("classes", "sessions"):
+            placed += repo.update_where(coll, {"studio_id": None},
+                                        {"studio_id": home})
+    return {"created": created, "placed": placed}
+
+
+def door_target(repo, studio_id=None, session_id=None) -> dict:
+    """
+    Which lock to open, and what to call the room it is on.
+
+    `{"serial", "name", "studio_id"}`. Two ways in, because the two callers
+    hold two different things: the kiosk has just checked somebody into a
+    **session** and wants that room's door, and the sidebar's buttons name a
+    **studio** directly. Naming the session wins, since it is the more
+    specific of the two.
+
+    **A room with no serial of its own falls back to the lock in `.env`**,
+    and that fallback is the upgrade path rather than a convenience. An
+    academy that has been running one lock has its serial in `.env` and
+    nowhere else; `ensure_studios()` then gives it Studio 1 and Studio 2
+    with no serials at all, and without this the door would stop working on
+    the start after the upgrade. With it, Studio 1 keeps opening the lock it
+    always opened and only the new room needs anything typed in.
+
+    The cost is that a *third* room created later with its serial left blank
+    would quietly open Studio 1's door. That is why the Studios screen
+    prints which lock each room will use, per row, rather than only whether
+    it has one: the fallback is a visible fact on the screen that owns it,
+    not something to be discovered at a door.
+
+    This is in access.py and not in the route because it is a rule about the
+    timetable. door.py knows EZVIZ and nothing else, and is handed a serial.
+    """
+    if session_id is not None:
+        row = repo.get("sessions", session_id)
+        if row:
+            studio_id = row["studio_id"]
+    room = repo.get("studios", studio_id) if studio_id else None
+    return {"serial": (room and room["lock_serial"]) or config.ezviz_serial(),
+            "name": room["name"] if room else None,
+            "studio_id": room["id"] if room else None}
+
+
+def door_source(lock_serial) -> str:
+    """
+    Which lock a room will actually open: `"studio"` is a serial typed into
+    that room, `"env"` is the `.env` fallback (see door_target()), `"none"`
+    is a room with no lock to open either way.
+
+    One function because two screens print it -- the kiosk decides whether
+    to draw a button, the Studios list says per row which lock the room
+    uses -- and the fallback being invisible is the whole thing it guards
+    against.
+    """
+    return "studio" if lock_serial else "env" if config.ezviz_serial() else "none"
+
+
+def door_rooms(repo) -> list:
+    """The rooms the kiosk can offer a door for, and the lock each one uses."""
+    return [{"id": r["id"], "name": r["name"],
+             "source": door_source(r["lock_serial"]),
+             "door": door_source(r["lock_serial"]) != "none"}
+            for r in repo.find("studios", {"active": 1},
+                               sort=[("name", 1), ("id", 1)])]
 
 
 def ensure_stock_rows(repo) -> int:

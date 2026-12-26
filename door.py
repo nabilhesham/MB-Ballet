@@ -433,15 +433,31 @@ def _unlock(client, serial: str, bind_code: str) -> None:
 
 
 # ---------------------------------------------------------------- the door
-def open_door() -> dict:
+def open_door(serial: str = None, where: str = None) -> dict:
     """
-    Unlock the door. Returns {"ok", "detail", "ms"} and never raises.
+    Unlock a door. Returns {"ok", "detail", "ms"} and never raises.
 
     `detail` is the whole sentence a receptionist reads, and it ends in what
     to do — the same rule the deny messages follow. `technical` is the code
     or exception behind it and is deliberately a separate field: the kiosk
     never shows it, the route logs it, and weeks later it is the only thing
     that explains why.
+
+    **Which lock is an argument now that the academy has two rooms.** The
+    caller resolves it — `access.door_target()` turns a session or a studio
+    into a serial — because that is a question about the timetable and this
+    module knows nothing but EZVIZ. `serial` left out falls back to the one
+    in `.env`, which is the whole configuration of a one-room install and
+    what every existing one still has.
+
+    `where` is the room's name, used only to say which door opened. With
+    two of them "Door opened" is no longer the whole answer: reception is
+    being told to stop watching one of two corridors.
+
+    Everything below the serial is unchanged and shared: one EZVIZ account,
+    one cached session, one bind. Two locks on one account is the ordinary
+    arrangement and the only thing that differs between them is the serial
+    in the unlock payload.
     """
     t0 = time.perf_counter()
 
@@ -449,9 +465,10 @@ def open_door() -> dict:
         return {"ok": ok, "detail": detail, "technical": technical,
                 "ms": int((time.perf_counter() - t0) * 1000)}
 
-    serial = config.ezviz_serial()
+    serial = serial or config.ezviz_serial()
     if not serial:
-        return done(False, "No door is set up")
+        return done(False, f"No lock is set up for {where}" if where
+                    else "No door is set up")
 
     try:
         client = _client()
@@ -488,7 +505,7 @@ def open_door() -> dict:
             _save(_bind_file(), bind_code)
             _unlock(client, serial, bind_code)
 
-        return done(True, "Door opened")
+        return done(True, f"{where} opened" if where else "Door opened")
     except DoorTrouble as exc:
         return done(False, exc.plain, exc.technical)
     except Exception as exc:                              # noqa: BLE001

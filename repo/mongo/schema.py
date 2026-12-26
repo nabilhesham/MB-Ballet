@@ -27,7 +27,7 @@ at read time, so a document written before a field existed reads back with
 its default rather than absent.
 """
 
-# The 12 collections, their fields, and the value a document gets when the
+# The 13 collections, their fields, and the value a document gets when the
 # caller does not supply one. Derived by hand from db.py's SCHEMA -- the two
 # must be kept in step, which tests/test_mongo_schema.py checks.
 FIELDS = {
@@ -35,14 +35,18 @@ FIELDS = {
         "name": None, "phone": None, "email": None, "specialty": None,
         "hourly_rate": 0.0, "photo_path": None, "active": 1,
     },
+    "studios": {
+        "name": None, "notes": None, "lock_serial": None, "active": 1,
+    },
     "classes": {
         "name": None, "description": None, "colour": "#87438E",
-        "duration_hours": 1.5, "level": None, "instructor_id": None, "active": 1,
+        "duration_hours": 1.5, "level": None, "instructor_id": None,
+        "studio_id": None, "active": 1,
     },
     "sessions": {
         "class_id": None, "instructor_id": None, "starts_at": None,
-        "duration_hours": 1.5, "ends_at": None, "status": "scheduled",
-        "notes": None,
+        "duration_hours": 1.5, "ends_at": None, "studio_id": None,
+        "status": "scheduled", "notes": None,
     },
     "clients": {
         "name_en": None, "phone": None, "email": None, "age": None, "dob": None,
@@ -120,7 +124,10 @@ INDEXES = {
     "access_events": [(["scanned_at"], False), (["client_id"], False),
                       (["session_id"], False)],
     "sessions": [(["starts_at"], False), (["ends_at"], False),
-                 (["class_id"], False), (["instructor_id"], False)],
+                 (["class_id"], False), (["instructor_id"], False),
+                 # slot_conflict() asks "is this room free then": the room is
+                 # the equality, the time is the range.
+                 (["studio_id", "starts_at"], False)],
     "subscriptions": [(["client_id", "class_id", "active"], False),
                       (["starts_on"], False), (["expires_on"], False)],
     "product_sales": [(["client_id"], False), (["product_id"], False),

@@ -5,6 +5,8 @@ import Dashboard from './views/Dashboard';
 import Classes from './views/Classes';
 import ClassDetail from './views/ClassDetail';
 import ArchivedClasses from './views/ArchivedClasses';
+import Studios from './views/Studios';
+import ArchivedStudios from './views/ArchivedStudios';
 import Instructors from './views/Instructors';
 import InstructorDetail from './views/InstructorDetail';
 import ArchivedInstructors from './views/ArchivedInstructors';
@@ -29,6 +31,8 @@ export default function App() {
         <Route path="/classes" element={<Classes />} />
         <Route path="/classes/archived" element={<ArchivedClasses />} />
         <Route path="/class/:id" element={<ClassDetail />} />
+        <Route path="/studios" element={<Studios />} />
+        <Route path="/studios/archived" element={<ArchivedStudios />} />
         <Route path="/instructors" element={<Instructors />} />
         <Route path="/instructors/archived" element={<ArchivedInstructors />} />
         <Route path="/instructor/:id" element={<InstructorDetail />} />

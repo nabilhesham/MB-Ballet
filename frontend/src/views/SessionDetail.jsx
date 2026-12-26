@@ -40,8 +40,9 @@ export default function SessionDetail() {
   };
 
   const openEdit = async () => {
-    const [classes, instructors] = await Promise.all([api('/classes'), api('/instructors')]);
-    open(<SessionForm session={s} classes={classes} instructors={instructors} onSaved={reload} />);
+    const [classes, instructors, studios] = await Promise.all([
+      api('/classes'), api('/instructors'), api('/studios')]);
+    open(<SessionForm session={s} classes={classes} instructors={instructors} studios={studios} onSaved={reload} />);
   };
 
   const unbook = (cid, name) => confirm({
@@ -124,6 +125,7 @@ export default function SessionDetail() {
                 disagree visible on the screen somebody opens to ask why. */}
             {fmtFull(s.starts_at)} – {fmtTime(s.ends_at)} ·{' '}
             {hrs(s.duration_hours)} ·{' '}
+            {s.studio_name ? <>{s.studio_name} · </> : null}
             <a href={`#/class/${s.class_id}`} style={{ color: 'var(--brand-deep)' }}>view class</a>
           </div>
         </div>
