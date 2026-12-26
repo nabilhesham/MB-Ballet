@@ -310,6 +310,23 @@ def ezviz_serial() -> str:
     return (os.environ.get("EZVIZ_LOCK_SERIAL") or "").strip().upper()
 
 
+def ezviz_serials() -> list:
+    """
+    The serials of the academy's locks, in room order: `EZVIZ_LOCK_SERIAL`
+    then `EZVIZ_LOCK_SERIAL_2`, each `""` when unset.
+
+    **These seed `studios.lock_serial`; they are not a second home for it.**
+    A lock belongs to a room, so the room's row is where it lives and the
+    Studios screen is where it is changed — see access.ensure_studios(),
+    which copies these onto a room that has none and never over one that
+    has. Two keys and not a list because the academy has two rooms and
+    DEFAULT_STUDIOS names two; a third room gets its serial typed in,
+    which is where every later change goes anyway.
+    """
+    return [ezviz_serial(),
+            (os.environ.get("EZVIZ_LOCK_SERIAL_2") or "").strip().upper()]
+
+
 def ezviz_region() -> str:
     return os.environ.get("EZVIZ_REGION") or "apiieu.ezvizlife.com"
 

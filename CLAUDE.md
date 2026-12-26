@@ -1147,11 +1147,32 @@ system and everything else follows from it:
   and an ordinary column rather than something in `.env`: there is one per
   room now, a serial identifies a device and opens nothing on its own (see
   the door section), and the academy types it in on the Studios screen
-  rather than editing a file. `ensure_studios()` names the lock `.env`
-  already carries on **Studio 1** when it creates the rooms, so the
-  existing door becomes that room's own and the new room starts honestly
-  empty — see the door section for why a blank second room must not reach
-  the first room's lock.
+  rather than editing a file.
+
+  **`.env` seeds it, one key per room: `EZVIZ_LOCK_SERIAL` is Studio 1's
+  and `EZVIZ_LOCK_SERIAL_2` is Studio 2's.** `access._wire_locks()` copies
+  them onto the matching room **by name**, on every start, and that is a
+  seed rather than a second home for the setting: it fills a room whose
+  lock is blank and never overwrites one that has a serial, so the Studios
+  screen always wins. A key that kept reasserting itself would be the
+  two-switches-for-one-fact problem the door section warns about, and would
+  silently undo a correction made on the screen.
+
+  It runs on **every** start rather than only at creation, which is the
+  case it exists for: an academy that has already started the new version
+  has two rooms with the second blank, and adding `EZVIZ_LOCK_SERIAL_2`
+  then has to work on the next restart — otherwise "add it to `.env`" means
+  nothing to the person doing it. A renamed room opts out, at which point
+  its lock is the screen's business, which is the right answer anyway. A
+  third room is typed in on the screen; there are two keys because there
+  are two rooms, and every later change goes to the screen regardless.
+
+  The academy's existing door is in `.env` and nowhere else, which is why
+  this exists at all: without it the first start after the upgrade would
+  leave every room blank and the door would stop working. The serials are
+  baked into a packaged build like every other setting (a serial is a
+  device id, not a credential — see the CI note in Files), so a binary
+  carries both rooms' locks.
 
   **Studio 1 is the default for everything**, through
   `access.default_studio()`: the first *active* room. Four writes ask it —
@@ -3104,9 +3125,11 @@ and on the academy's own upgrade both new rooms read `lock from .env` —
 so the new room's button was wired to the old room's door, with nothing on
 screen to say so.
 
-Two things keep it on the safe side. `ensure_studios()` names the `.env`
-lock on Studio 1 as it creates the rooms, so the academy lands with one
-room explicitly on the existing door and the other honestly empty. And
+Two things keep it on the safe side. `ensure_studios()` wires each room's
+own serial from `.env` (see the studios bullet in the data model), so the
+academy lands with Studio 1 explicitly on the existing door and Studio 2
+either on its own new lock or honestly empty — never silently on Studio
+1's. And
 `access.door_source()` is the one rule all three screens read — the kiosk
 to decide whether to draw a button, the Studios list to print it per row
 (`own lock`, `lock from .env`, `no lock`), and `door_target()` to pick the
