@@ -27,8 +27,9 @@ export default function Classes() {
     : classes;
 
   const openNewClass = async () => {
-    const instructors = await api('/instructors');
-    open(<ClassForm instructors={instructors} onSaved={reload} />);
+    const [instructors, studios] = await Promise.all([
+      api('/instructors'), api('/studios')]);
+    open(<ClassForm instructors={instructors} studios={studios} onSaved={reload} />);
   };
 
   return (
@@ -68,6 +69,7 @@ export default function Classes() {
                 <Pill kind="info">{c.students} students</Pill>
                 <Pill kind="grey">{hrs(c.duration_hours)}</Pill>
                 {c.level && <Pill kind="grey">{c.level}</Pill>}
+                {c.studio_name && <Pill kind="grey">{c.studio_name}</Pill>}
               </div>
               <div className="sub" style={{ marginTop: 12 }}>
                 {c.upcoming} upcoming session{c.upcoming === 1 ? '' : 's'}

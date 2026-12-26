@@ -280,14 +280,16 @@ export default function Calendar() {
   const months = [...Array(12)].map((_, m) => new Date(2000, m, 1).toLocaleDateString([], { month: 'long' }));
 
   const openSchedule = async (ts = null, classId = null) => {
-    const [classesAll, instructors] = await Promise.all([api('/classes'), api('/instructors')]);
+    const [classesAll, instructors, studios] = await Promise.all([
+      api('/classes'), api('/instructors'), api('/studios')]);
     if (!classesAll.length) return toast('Create a class first', 'bad');
-    open(<SessionForm classes={classesAll} instructors={instructors} presetTs={ts} presetClassId={classId} onSaved={reload} />);
+    open(<SessionForm classes={classesAll} instructors={instructors} studios={studios} presetTs={ts} presetClassId={classId} onSaved={reload} />);
   };
   const openRepeat = async () => {
-    const [classesAll, instructors] = await Promise.all([api('/classes'), api('/instructors')]);
+    const [classesAll, instructors, studios] = await Promise.all([
+      api('/classes'), api('/instructors'), api('/studios')]);
     if (!classesAll.length) return toast('Create a class first', 'bad');
-    open(<RepeatSessions classes={classesAll} instructors={instructors} onSaved={reload} />);
+    open(<RepeatSessions classes={classesAll} instructors={instructors} studios={studios} onSaved={reload} />);
   };
 
   const shift = n => {

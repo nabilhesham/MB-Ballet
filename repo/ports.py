@@ -49,12 +49,18 @@ class SessionsPort(ABC):
         """
 
     @abstractmethod
-    def slot_conflict(self, starts_at: int, ends_at: int, exclude_id: int = None):
+    def slot_conflict(self, starts_at: int, ends_at: int, studio_id,
+                      exclude_id: int = None):
         """
-        The session already occupying this slot, or None.
+        The session already occupying this slot **in this studio**, or None.
 
         Half-open: back-to-back is how a timetable is built, so only a real
         overlap counts. A cancelled session occupies nothing.
+
+        Scoped to one room because the academy has two and the point of the
+        second is that two classes run at once -- see access.slot_conflict().
+        The answer carries `studio_name`, since a refusal that does not say
+        which room was full leaves reception nothing to do about it.
         """
 
     @abstractmethod

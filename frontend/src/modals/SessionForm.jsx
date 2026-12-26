@@ -16,7 +16,7 @@ function localInput(ts) {
  * one (e.g. from a tapped calendar slot, or a class's "Schedule session").
  */
 export default function SessionForm({
-  session, presetTs, presetClassId, classes, instructors, onSaved,
+  session, presetTs, presetClassId, classes, instructors, studios = [], onSaved,
 }) {
   const { close } = useModal();
   const toast = useToast();
@@ -47,6 +47,18 @@ export default function SessionForm({
   // one: typing 2 and then correcting the class used to silently throw the 2
   // away, which is the sort of thing nobody notices until the term is wrong.
   const [lengthTyped, setLengthTyped] = useState(false);
+  // The room. Offered from the class the same way the instructor is, and
+  // changeable here: a makeup class moved to the other room is one
+  // session, not a change to the class.
+  const [studioId, setStudioId] = useState(() => {
+    if (session?.studio_id != null) return String(session.studio_id);
+    const k = classes.find(c => c.id === initialClassId);
+    return k?.studio_id != null ? String(k.studio_id)
+      : (studios[0] ? String(studios[0].id) : '');
+  });
+  // Same switch the length has, for the same reason: picking the other
+  // room and *then* correcting the class used to throw the choice away.
+  const [studioTyped, setStudioTyped] = useState(false);
   const [notes, setNotes] = useState(session?.notes || '');
 
   const onClassChange = e => {
@@ -55,6 +67,7 @@ export default function SessionForm({
     if (!editing) {
       const k = classes.find(c => c.id === id);
       if (k && !lengthTyped) setDuration(k.duration_hours);
+      if (k && !studioTyped && k.studio_id != null) setStudioId(String(k.studio_id));
       setInstructorId(k?.instructor_id != null ? String(k.instructor_id) : '');
     }
   };
@@ -74,6 +87,7 @@ export default function SessionForm({
           class_id: classId,
           starts_at: Math.floor(new Date(when).getTime() / 1000),
           duration_hours: Number(duration),
+          studio_id: studioId === '' ? null : Number(studioId),
           notes,
         };
         // Moving a session into the future makes it scheduled again, so a
@@ -89,7 +103,8 @@ export default function SessionForm({
         await api('/sessions', { method: 'POST', body: {
           class_id: classId, instructor_id: ins,
           starts_at: Math.floor(new Date(when).getTime() / 1000),
-          duration_hours: Number(duration), notes,
+          duration_hours: Number(duration),
+          studio_id: studioId === '' ? null : Number(studioId), notes,
         } });
         toast('Session scheduled');
       }
@@ -125,6 +140,19 @@ export default function SessionForm({
           <input type="number" step="0.25" min="0.25" value={duration}
                  onChange={e => { setLengthTyped(true); setDuration(e.target.value); }} />
         </div>
+      </div>
+      <label>STUDIO</label>
+      <select value={studioId}
+              onChange={e => { setStudioTyped(true); setStudioId(e.target.value); }}>
+        {!studios.length && <option value="">— no studios yet —</option>}
+        {studios.map(st => <option key={st.id} value={st.id}>{st.name}</option>)}
+      </select>
+      {/* Two classes can share an hour as long as they are in two rooms,
+          so the room is half of what makes a slot free — which is why a
+          clash names it. */}
+      <div className="hint">
+        Starts as the class&apos;s room. Another class may run at the same
+        time in the other one.
       </div>
       <label>NOTES</label>
       <input value={notes} onChange={e => setNotes(e.target.value)} />

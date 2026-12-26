@@ -117,6 +117,8 @@ class _Helpers:
                          "foreignField": "_id", "as": "_c"}},
             {"$lookup": {"from": "instructors", "localField": "instructor_id",
                          "foreignField": "_id", "as": "_i"}},
+            {"$lookup": {"from": "studios", "localField": "studio_id",
+                         "foreignField": "_id", "as": "_st"}},
             {"$lookup": {"from": "bookings", "localField": "_id",
                          "foreignField": "session_id", "as": "_b"}},
         ]
@@ -129,10 +131,11 @@ class _Helpers:
                 "class_name": {"$ifNull": [{"$first": "$_c.name"}, None]},
                 "colour": {"$ifNull": [{"$first": "$_c.colour"}, None]},
                 "instructor_name": {"$ifNull": [{"$first": "$_i.name"}, None]},
+                "studio_name": {"$ifNull": [{"$first": "$_st.name"}, None]},
                 "booked": {"$size": "$_b"},
                 "attended": {"$size": {"$filter": {
                     "input": "$_b", "cond": {"$eq": ["$$this.status", "present"]}}}}}},
-            {"$unset": ["_c", "_i", "_b"]},
+            {"$unset": ["_c", "_i", "_st", "_b"]},
         ]
         return [schema.normalise("sessions", d)
                 for d in self._agg("sessions", pipeline)]
@@ -156,11 +159,16 @@ class MongoSessions(SessionsPort, _Helpers):
         return self._sessions_decorated(
             flt, [("starts_at", 1), ("_id", 1)], not_booked_by=not_booked_by)
 
-    def slot_conflict(self, starts_at, ends_at, exclude_id=None):
+    def slot_conflict(self, starts_at, ends_at, studio_id, exclude_id=None):
         # Half-open overlap, the same two comparisons SQLite makes. Both
         # columns are stored, so this is an index scan rather than $expr --
         # which is why ends_at is a column at all (see db.py).
+        #
+        # studio_id is matched plainly, None included: every document
+        # carries the field (schema.py), so a null here means the unplaced
+        # room and not "any room" -- the same answer SQLite's IS NULL gives.
         flt = {"status": {"$ne": "cancelled"},
+               "studio_id": studio_id,
                "starts_at": {"$lt": ends_at},
                "ends_at": {"$gt": starts_at}}
         if exclude_id is not None:
@@ -171,9 +179,11 @@ class MongoSessions(SessionsPort, _Helpers):
             return None
         s = schema.normalise("sessions", doc)
         k = self.get("classes", s["class_id"])
+        st = self.get("studios", s["studio_id"]) if s["studio_id"] else None
         return {"id": s["id"], "starts_at": s["starts_at"],
                 "duration_hours": s["duration_hours"],
-                "class_name": k["name"] if k else None}
+                "class_name": k["name"] if k else None,
+                "studio_name": st["name"] if st else None}
 
     def due_sessions(self, now):
         # Either write still outstanding counts as due -- see the SQLite side
@@ -208,10 +218,12 @@ class MongoSessions(SessionsPort, _Helpers):
             return None
         k = self.get("classes", s["class_id"])
         i = self.get("instructors", s["instructor_id"]) if s["instructor_id"] else None
+        st = self.get("studios", s["studio_id"]) if s["studio_id"] else None
         return {**s,
                 "class_name": k["name"] if k else None,
                 "colour": k["colour"] if k else None,
-                "instructor_name": i["name"] if i else None}
+                "instructor_name": i["name"] if i else None,
+                "studio_name": st["name"] if st else None}
 
 
 class MongoClasses(ClassesPort, _Helpers):
@@ -358,16 +370,20 @@ class MongoClasses(ClassesPort, _Helpers):
                 students.setdefault(cid, set()).add(client)
         staff = self._by_id("instructors",
                             [c["instructor_id"] for c in classes])
+        rooms = self._by_id("studios", [c["studio_id"] for c in classes])
         return [{**c, "upcoming": upcoming.get(c["id"], 0),
                  "students": len(students.get(c["id"], ())),
-                 "instructor_name": (staff.get(c["instructor_id"]) or {}).get("name")}
+                 "instructor_name": (staff.get(c["instructor_id"]) or {}).get("name"),
+                 "studio_name": (rooms.get(c["studio_id"]) or {}).get("name")}
                 for c in classes]
 
     def class_sessions(self, class_id, limit):
         decorated = self._sessions_decorated(
             {"class_id": class_id}, [("starts_at", -1), ("_id", -1)], limit=limit)
         # class_sessions is always one class, so the class name is redundant
-        # and SQLite does not select it either.
+        # and SQLite does not select it either. The studio stays: a class's
+        # sessions are not all in the same room, which is the point of a
+        # per-session studio.
         for s in decorated:
             s.pop("class_name", None)
             s.pop("colour", None)
@@ -940,11 +956,13 @@ class MongoInstructors(InstructorsPort, _Helpers):
                         session=self.session)
                     .sort([("starts_at", -1), ("_id", -1)]).limit(limit)]
         classes = self._by_id("classes", [s["class_id"] for s in sessions])
+        studios = self._by_id("studios", [s["studio_id"] for s in sessions])
         counts = self.attendance_counts([s["id"] for s in sessions])
         return [{"id": s["id"], "starts_at": s["starts_at"],
                  "duration_hours": s["duration_hours"], "status": s["status"],
                  "class_name": (classes.get(s["class_id"]) or {}).get("name"),
                  "colour": (classes.get(s["class_id"]) or {}).get("colour"),
+                 "studio_name": (studios.get(s["studio_id"]) or {}).get("name"),
                  "attended": counts[s["id"]]["attended"]}
                 for s in sessions]
 

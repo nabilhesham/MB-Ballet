@@ -18,6 +18,23 @@ CREATE TABLE IF NOT EXISTS instructors (
     active       INTEGER NOT NULL DEFAULT 1
 );
 
+-- A room. The academy has two, Studio 1 and Studio 2, and a class is taught
+-- in one of them -- which is what lets two classes run at the same hour, the
+-- whole reason the second room exists. See access.slot_conflict(), which is
+-- scoped to a studio rather than to the academy because of it.
+--
+-- lock_serial is the EZVIZ serial of the lock on that room's door. A serial
+-- identifies a device and is useless on its own (see CLAUDE.md's door
+-- section, and academy.spec, which bakes one into a build as a non-secret),
+-- so it is an ordinary column rather than something that belongs in .env.
+CREATE TABLE IF NOT EXISTS studios (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT NOT NULL,
+    notes        TEXT,
+    lock_serial  TEXT,
+    active       INTEGER NOT NULL DEFAULT 1
+);
+
 -- A class is the offering (Ballet, Flexibility). instructor_id is a default,
 -- not a replacement for the instructor on each session: it is what a new
 -- session falls back to when none is chosen, and what every upcoming
@@ -32,6 +49,11 @@ CREATE TABLE IF NOT EXISTS classes (
     -- "primary", "level 8", "grade 6" -- the wording the roster sheets use.
     level          TEXT,
     instructor_id  INTEGER REFERENCES instructors(id),
+    -- The room this class is normally taught in. A default that cascades,
+    -- exactly like instructor_id above: a new session falls back to it, and
+    -- every upcoming session is moved to it when this changes. Which room a
+    -- given date is actually in still lives on the session.
+    studio_id      INTEGER REFERENCES studios(id),
     active         INTEGER NOT NULL DEFAULT 1
 );
 
@@ -59,6 +81,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- tests/test_scheduling.py, which asserts no row ever disagrees, and
     -- migrate() below, which puts any row that does back in step.
     ends_at        INTEGER,
+    -- The room this session is in, and the thing slot_conflict() compares:
+    -- two sessions clash only when they overlap *in the same studio*.
+    -- Inherited from the class when the session is created and overwritten
+    -- by the class's cascade, but editable on the session itself -- a
+    -- makeup class moved to the other room is one row, not a class change.
+    studio_id      INTEGER REFERENCES studios(id),
     status         TEXT NOT NULL DEFAULT 'scheduled',  -- scheduled|completed|cancelled
     notes          TEXT
 );
@@ -410,6 +438,9 @@ CREATE INDEX IF NOT EXISTS ix_pstock_product ON product_stock(product_id);
 -- one backs a query in repo/sqlite/ports.py that was scanning without it;
 -- the Mongo side already carried the first three (repo/mongo/schema.py).
 CREATE INDEX IF NOT EXISTS ix_sess_class  ON sessions(class_id);
+-- slot_conflict() asks "is this room free then", so the room is the
+-- equality and the time is the range -- the order an index wants.
+CREATE INDEX IF NOT EXISTS ix_sess_studio ON sessions(studio_id, starts_at);
 CREATE INDEX IF NOT EXISTS ix_sess_instr  ON sessions(instructor_id);
 CREATE INDEX IF NOT EXISTS ix_cred_client ON credentials(client_id, class_id);
 -- settle_session_absences() updates `WHERE status='booked' AND session_id=?`
@@ -550,8 +581,9 @@ def migrate(conn) -> None:
         "clients": [("age", "REAL"), ("school", "TEXT"), ("joined_on", "TEXT"),
                     ("dob", "TEXT")],
         "instructors": [("hourly_rate", "REAL NOT NULL DEFAULT 0"), ("photo_path", "TEXT")],
-        "classes": [("level", "TEXT"), ("instructor_id", "INTEGER")],
-        "sessions": [("ends_at", "INTEGER")],
+        "classes": [("level", "TEXT"), ("instructor_id", "INTEGER"),
+                    ("studio_id", "INTEGER")],
+        "sessions": [("ends_at", "INTEGER"), ("studio_id", "INTEGER")],
         "credentials": [("class_id", "INTEGER")],
         "appointments": [("on_time", "TEXT")],
         "bookings": [("settled_at", "INTEGER"),

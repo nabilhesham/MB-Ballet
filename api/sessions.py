@@ -51,6 +51,11 @@ class SessionIn(BaseModel):
     instructor_id: Optional[int] = None
     starts_at: int
     duration_hours: float
+    # The room. Left out, it falls back to the class's -- the same shape
+    # instructor_id has, and deliberately *not* the shape duration_hours
+    # has: a length must be chosen because nothing can stand in for it,
+    # where a room has an obvious default and every class has one.
+    studio_id: Optional[int] = None
     notes: Optional[str] = None
 
 
@@ -59,6 +64,7 @@ class SessionEdit(BaseModel):
     instructor_id: Optional[int] = None
     starts_at: Optional[int] = None
     duration_hours: Optional[float] = None
+    studio_id: Optional[int] = None
     notes: Optional[str] = None
     status: Optional[str] = None
 
@@ -70,6 +76,7 @@ class RepeatIn(BaseModel):
     weeks: int = 8
     weekdays: list[int] = []
     duration_hours: float
+    studio_id: Optional[int] = None
 
 
 class BookIn(BaseModel):
@@ -139,17 +146,20 @@ def create_session(body: SessionIn):
         # if it has one. Naming one, even a different one, always wins.
         instructor_id = body.instructor_id if body.instructor_id is not None else cl["instructor_id"]
         hours = _length(body.duration_hours)
+        # No room named -> the class's, the same fallback the instructor
+        # takes. Naming one, even the other room, always wins.
+        studio_id = body.studio_id if body.studio_id is not None else cl["studio_id"]
         # The check and the insert under one lock. Deferred, the slot could
         # be taken between deciding it was free and writing into it.
         with repo.begin():
-            clash = access.slot_conflict(repo, body.starts_at, hours)
+            clash = access.slot_conflict(repo, body.starts_at, hours, studio_id)
             if clash:
                 raise HTTPException(400, access.slot_taken_message(clash))
             new_id = repo.insert("sessions", {
                 "class_id": body.class_id, "instructor_id": instructor_id,
                 "starts_at": body.starts_at, "duration_hours": hours,
                 "ends_at": access.ends_at_of(body.starts_at, hours),
-                "notes": body.notes})
+                "studio_id": studio_id, "notes": body.notes})
         return {"id": new_id}
     finally:
         repo.close()
@@ -166,6 +176,7 @@ def repeat_sessions(body: RepeatIn):
         base = datetime.fromtimestamp(body.starts_at)
         weekdays = body.weekdays or [base.weekday()]
         hours = _length(body.duration_hours)
+        studio_id = body.studio_id if body.studio_id is not None else cl["studio_id"]
         # A term is generated as one change. Each date is still
         # skipped individually on a clash, but a failure partway
         # through must not leave half a term behind.
@@ -185,7 +196,7 @@ def repeat_sessions(body: RepeatIn):
         # for the three rules that survive the batching.
         with repo.begin():
             return access.repeat_sessions(repo, body.class_id, instructor_id,
-                                          candidates, hours)
+                                          candidates, hours, studio_id)
     finally:
         repo.close()
 
@@ -232,17 +243,23 @@ def edit_session(sid: int, body: SessionEdit, clear_instructor: bool = False):
         # slot is re-checked against the values this edit is about to write —
         # ignoring the session itself, which of course overlaps where it is.
         with repo.begin():
-            if "starts_at" in fields or "duration_hours" in fields:
+            # Moving a session, stretching it, or sending it to the other
+            # room all change which slot it wants -- so all three re-check.
+            if ("starts_at" in fields or "duration_hours" in fields
+                    or "studio_id" in fields):
                 cur = repo.get("sessions", sid)
                 clash = access.slot_conflict(
                     repo,
                     fields.get("starts_at", cur["starts_at"]),
                     fields.get("duration_hours", cur["duration_hours"]),
+                    fields.get("studio_id", cur["studio_id"]),
                     exclude_id=sid)
                 if clash:
                     raise HTTPException(400, access.slot_taken_message(clash))
                 # Moving or stretching a session moves its end. ends_at is
-                # stored, not derived, so it has to travel with them.
+                # stored, not derived, so it has to travel with them. A room
+                # change moves no end, and recomputing it from the values
+                # already on the row writes back what is there.
                 fields["ends_at"] = access.ends_at_of(
                     fields.get("starts_at", cur["starts_at"]),
                     fields.get("duration_hours", cur["duration_hours"]))
@@ -276,7 +293,8 @@ def set_session_status(sid: int, status: str):
                 if not row:
                     raise HTTPException(404, "no such session")
                 clash = access.slot_conflict(repo, row["starts_at"],
-                                             row["duration_hours"], exclude_id=sid)
+                                             row["duration_hours"],
+                                             row["studio_id"], exclude_id=sid)
                 if clash:
                     raise HTTPException(400, access.slot_taken_message(clash))
             repo.update("sessions", sid, {"status": status})

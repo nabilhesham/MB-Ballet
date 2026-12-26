@@ -69,11 +69,13 @@ def later_today(hours: float = 2) -> int:
     return min(db.now() + int(hours * 3600), end_of_day)
 
 
-def session_doc(class_id, instructor_id, starts_at, hours=1.5, status=None):
+def session_doc(class_id, instructor_id, starts_at, hours=1.5, status=None,
+                studio_id=None):
     """The document for one session, with its `ends_at` set."""
     ends = access.ends_at_of(starts_at, hours)
     return {"class_id": class_id, "instructor_id": instructor_id,
             "starts_at": starts_at, "duration_hours": hours, "ends_at": ends,
+            "studio_id": studio_id,
             "status": status or ("completed" if ends < db.now() else "scheduled")}
 
 
@@ -89,7 +91,8 @@ def add_sessions(repo, specs) -> list:
     return repo.insert_many("sessions", [session_doc(*spec) for spec in specs])
 
 
-def add_session(repo, class_id, instructor_id, starts_at, hours=1.5, status=None):
+def add_session(repo, class_id, instructor_id, starts_at, hours=1.5, status=None,
+                studio_id=None):
     """
     Create a session with its `ends_at` set.
 
@@ -99,7 +102,8 @@ def add_session(repo, class_id, instructor_id, starts_at, hours=1.5, status=None
     cannot create one by hand and get that wrong.
     """
     return repo.insert("sessions",
-                       session_doc(class_id, instructor_id, starts_at, hours, status))
+                       session_doc(class_id, instructor_id, starts_at, hours,
+                                   status, studio_id))
 
 
 def _card(repo, client_id: int, class_id: int) -> str:
@@ -178,26 +182,36 @@ def build_academy(repo) -> SimpleNamespace:
             {"name": "Bea Nasr", "phone": "01000000002",
              "specialty": "Flexibility", "hourly_rate": 100.0, "active": 1}])
 
+        # -------------------------------------------------- studios
+        # Two rooms, because one is the case that hides every per-room bug:
+        # with a single studio, a conflict check that forgot the room would
+        # pass every test in the suite.
+        a.studio1, a.studio2 = repo.insert_many("studios", [
+            {"name": "Studio 1", "active": 1},
+            {"name": "Studio 2", "active": 1}])
+
         # -------------------------------------------------- classes
+        # The two classes live in different rooms, which is what lets the
+        # fixture's two session series overlap in time without clashing.
         a.ballet, a.flex = repo.insert_many("classes", [
             {"name": "Ballet Level 8", "description": "Graded ballet",
              "colour": "#87438E", "duration_hours": 1.5, "level": "level 8",
-             "instructor_id": a.ana, "active": 1},
+             "instructor_id": a.ana, "studio_id": a.studio1, "active": 1},
             {"name": "Evening Flexibility", "description": "Conditioning",
              "colour": "#EAAECA", "duration_hours": 1.0, "level": "primary",
-             "instructor_id": a.bea, "active": 1}])
+             "instructor_id": a.bea, "studio_id": a.studio2, "active": 1}])
 
         # -------------------------------------------------- sessions
         a.ballet_sessions = add_sessions(repo, [
             (a.ballet, a.ana,
              _ts(today - timedelta(days=BALLET_START_DAYS_AGO)
-                 + timedelta(days=3 * i), 18), 1.5, None)
+                 + timedelta(days=3 * i), 18), 1.5, None, a.studio1)
             for i in range(BALLET_SESSIONS)])
 
         a.flex_sessions = add_sessions(repo, [
             (a.flex, a.bea,
              _ts(today - timedelta(days=FLEX_START_DAYS_AGO)
-                 + timedelta(days=7 * i), 17), 1.0, None)
+                 + timedelta(days=7 * i), 17), 1.0, None, a.studio2)
             for i in range(FLEX_SESSIONS)])
 
         # Neither recurring series may land on today, or a scan matches whichever
@@ -217,7 +231,7 @@ def build_academy(repo) -> SimpleNamespace:
         # few hours out but kept inside today, since "one check-in per day" is
         # scoped to the session's own calendar day.
         a.today_ballet = add_session(repo, a.ballet, a.ana, later_today(3), 1.5,
-                                     status="scheduled")
+                                     status="scheduled", studio_id=a.studio1)
 
         # -------------------------------------------------- clients
         def client_doc(name, phone, **extra):

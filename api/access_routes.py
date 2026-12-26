@@ -296,8 +296,22 @@ def door_state():
 
     A path is not a credential, and this server answers on 127.0.0.1 only;
     the session's *contents* are never returned, and nothing here writes.
+
+    **`studios` is what the kiosk draws its buttons from**, now that there
+    is a door per room: each active room, and which lock it will use. One
+    read of a tiny collection on a page load.
     """
-    return {"configured": door.configured(),
+    repo = data.connect()
+    try:
+        rooms = access.door_rooms(repo)
+    finally:
+        repo.close()
+    return {"studios": rooms,
+            # True when *anything* can be opened: a serial in .env, or a
+            # room with one of its own. The kiosk hides its door line and
+            # its buttons when this is false, which is exactly how the
+            # screen behaved before any of this existed.
+            "configured": door.configured() or any(r["door"] for r in rooms),
             # Whether this interpreter can import the lock library, which is
             # the other way the door can be missing and reads identically on
             # the kiosk. `pip show` is not the same question -- it answers
@@ -318,15 +332,32 @@ def door_state():
             "session": door.session_problem()}
 
 
-@router.post("/api/access/door/open")
-def open_door():
+class DoorOpenIn(BaseModel):
     """
-    Unlock the door.
+    Which door. Both optional, and both are the same question asked by the
+    two callers that have different halves of the answer in hand.
+    """
+    # The kiosk, straight after a check-in: open the room that session is
+    # in. More specific than studio_id, so it wins.
+    session_id: Optional[int] = None
+    # The sidebar's buttons, one per room.
+    studio_id: Optional[int] = None
 
-    Deliberately takes nothing. The door is not per-client -- it is a door --
-    and an argument-free call is what lets the manual button and the
-    automatic one after a check-in be the same request rather than two
-    paths that can drift.
+
+@router.post("/api/access/door/open")
+def open_door(body: DoorOpenIn = None):
+    """
+    Unlock a door.
+
+    **It used to take nothing**, and that was right while there was one
+    lock: an argument-free call is what made the manual button and the
+    automatic unlock after a check-in the same request rather than two
+    paths that could drift. With a lock on each room the call has to say
+    which, and the two paths stay one by both naming the room the same way
+    — see access.door_target(), which resolves either half into a serial.
+
+    Sent neither, it still opens the lock in `.env`. That is a one-room
+    install, and the call it used to be.
 
     **Always 200.** A failed unlock is an outcome to be shown, not an error
     to be raised: by the time this is called the check-in is already
@@ -334,4 +365,13 @@ def open_door():
     like a request that failed. `ok` carries the verdict and `detail` is a
     sentence reception can act on.
     """
-    return door.open_door()
+    body = body or DoorOpenIn()
+    repo = data.connect()
+    try:
+        target = access.door_target(repo, studio_id=body.studio_id,
+                                    session_id=body.session_id)
+    finally:
+        repo.close()
+    r = door.open_door(target["serial"], target["name"])
+    # Which room, so the kiosk can say it without resolving anything itself.
+    return {**r, "studio_id": target["studio_id"], "studio": target["name"]}

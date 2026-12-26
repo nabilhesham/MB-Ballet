@@ -30,18 +30,21 @@ export default function ClassDetail() {
   const upcoming = c.sessions.filter(x => x.starts_at >= now && x.status === 'scheduled');
 
   const openSchedule = async () => {
-    const [classes, instructors] = await Promise.all([api('/classes'), api('/instructors')]);
+    const [classes, instructors, studios] = await Promise.all([
+      api('/classes'), api('/instructors'), api('/studios')]);
     if (!classes.length) return toast('Create a class first', 'bad');
-    open(<SessionForm classes={classes} instructors={instructors} presetClassId={c.id} onSaved={reload} />);
+    open(<SessionForm classes={classes} instructors={instructors} studios={studios} presetClassId={c.id} onSaved={reload} />);
   };
   const openRepeat = async () => {
-    const [classes, instructors] = await Promise.all([api('/classes'), api('/instructors')]);
+    const [classes, instructors, studios] = await Promise.all([
+      api('/classes'), api('/instructors'), api('/studios')]);
     if (!classes.length) return toast('Create a class first', 'bad');
-    open(<RepeatSessions classes={classes} instructors={instructors} presetClassId={c.id} onSaved={reload} />);
+    open(<RepeatSessions classes={classes} instructors={instructors} studios={studios} presetClassId={c.id} onSaved={reload} />);
   };
   const openEditClass = async () => {
-    const instructors = await api('/instructors');
-    open(<ClassForm existing={c} instructors={instructors} onSaved={reload} />);
+    const [instructors, studios] = await Promise.all([
+      api('/instructors'), api('/studios')]);
+    open(<ClassForm existing={c} instructors={instructors} studios={studios} onSaved={reload} />);
   };
   const archive = () => confirm({
     title: 'Archive class',
@@ -66,7 +69,10 @@ export default function ClassDetail() {
         <div>
           <div className="eyebrow">Class</div>
           <h1><span className="dot" style={{ background: c.colour, width: 13, height: 13 }} />{c.name}</h1>
-          <div className="sub">{hrs(c.duration_hours)}{c.level ? ` · ${c.level}` : ''}</div>
+          <div className="sub">
+            {hrs(c.duration_hours)}{c.level ? ` · ${c.level}` : ''}
+            {c.studio_name ? ` · ${c.studio_name}` : ''}
+          </div>
         </div>
         <div className="row">
           <button onClick={openEditClass}>Edit class</button>
@@ -120,6 +126,11 @@ export default function ClassDetail() {
             {
               label: 'LENGTH', className: 'mute', hideSm: true, sortValue: r => r.duration_hours,
               cell: r => hrs(r.duration_hours),
+            },
+            {
+              label: 'STUDIO', className: 'mute', hideSm: true,
+              sortValue: r => r.studio_name || '',
+              cell: r => r.studio_name || '—',
             },
             {
               label: 'ATTENDED', className: 'num', sortValue: r => (r.booked ? r.attended / r.booked : 0),

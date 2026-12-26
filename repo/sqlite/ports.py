@@ -24,12 +24,13 @@ class SqliteSessions(SessionsPort):
     def sessions_in_range(self, start=None, end=None, class_id=None,
                           not_booked_by=None):
         sql = ("SELECT s.*, c.name AS class_name, c.colour,"
-               "       i.name AS instructor_name,"
+               "       i.name AS instructor_name, st.name AS studio_name,"
                "  (SELECT COUNT(*) FROM bookings b WHERE b.session_id=s.id) AS booked,"
                "  (SELECT COUNT(*) FROM bookings b WHERE b.session_id=s.id"
                "     AND b.status='present') AS attended"
                "  FROM sessions s JOIN classes c ON c.id=s.class_id"
                "  LEFT JOIN instructors i ON i.id=s.instructor_id"
+               "  LEFT JOIN studios st ON st.id=s.studio_id"
                " WHERE 1=1")
         params = []
         # A bound left out is left off the query — see the note on the port.
@@ -49,12 +50,22 @@ class SqliteSessions(SessionsPort):
         sql += " ORDER BY s.starts_at, s.id"
         return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
 
-    def slot_conflict(self, starts_at, ends_at, exclude_id=None):
-        sql = ("SELECT s.id, s.starts_at, s.duration_hours, c.name AS class_name"
+    def slot_conflict(self, starts_at, ends_at, studio_id, exclude_id=None):
+        sql = ("SELECT s.id, s.starts_at, s.duration_hours, c.name AS class_name,"
+               "       st.name AS studio_name"
                "  FROM sessions s JOIN classes c ON c.id = s.class_id"
+               "  LEFT JOIN studios st ON st.id = s.studio_id"
                " WHERE s.status != 'cancelled'"
                "   AND s.starts_at < ? AND s.ends_at > ?")
         params = [ends_at, starts_at]
+        # One room at a time. `IS NULL`, not `= NULL`, so an unplaced
+        # session is its own room rather than matching nothing -- see
+        # access.slot_conflict() for why that state should not arise.
+        if studio_id is None:
+            sql += " AND s.studio_id IS NULL"
+        else:
+            sql += " AND s.studio_id = ?"
+            params.append(studio_id)
         if exclude_id is not None:
             sql += " AND s.id != ?"
             params.append(exclude_id)
@@ -84,9 +95,11 @@ class SqliteSessions(SessionsPort):
 
     def session_detail(self, session_id):
         row = self.conn.execute(
-            "SELECT s.*, c.name AS class_name, c.colour, i.name AS instructor_name"
+            "SELECT s.*, c.name AS class_name, c.colour, i.name AS instructor_name,"
+            "       st.name AS studio_name"
             "  FROM sessions s JOIN classes c ON c.id=s.class_id"
-            "  LEFT JOIN instructors i ON i.id=s.instructor_id WHERE s.id=?",
+            "  LEFT JOIN instructors i ON i.id=s.instructor_id"
+            "  LEFT JOIN studios st ON st.id=s.studio_id WHERE s.id=?",
             (session_id,)).fetchone()
         return dict(row) if row else None
 
@@ -116,7 +129,7 @@ class SqliteClasses(ClassesPort):
     def classes_with_counts(self, active, lapsed_before):
         return [dict(r) for r in self.conn.execute(
             self._PLAN_END +
-            " SELECT c.*, i.name AS instructor_name,"
+            " SELECT c.*, i.name AS instructor_name, st.name AS studio_name,"
             "  (SELECT COUNT(*) FROM sessions s WHERE s.class_id=c.id"
             "     AND s.starts_at > ? AND s.status='scheduled') AS upcoming,"
             "  (SELECT COUNT(*) FROM ("
@@ -135,16 +148,18 @@ class SqliteClasses(ClassesPort):
             "      GROUP BY b.client_id"
             f"     HAVING MAX({self._BOOKING_END}) >= ?)) AS students"
             " FROM classes c LEFT JOIN instructors i ON i.id = c.instructor_id"
+            "  LEFT JOIN studios st ON st.id = c.studio_id"
             " WHERE c.active=? ORDER BY c.name, c.id",
             (db.now(), lapsed_before, active)).fetchall()]
 
     def class_sessions(self, class_id, limit):
         return [dict(r) for r in self.conn.execute(
-            "SELECT s.*, i.name AS instructor_name,"
+            "SELECT s.*, i.name AS instructor_name, st.name AS studio_name,"
             "  (SELECT COUNT(*) FROM bookings b WHERE b.session_id=s.id) AS booked,"
             "  (SELECT COUNT(*) FROM bookings b WHERE b.session_id=s.id"
             "     AND b.status='present') AS attended"
             "  FROM sessions s LEFT JOIN instructors i ON i.id = s.instructor_id"
+            "  LEFT JOIN studios st ON st.id = s.studio_id"
             " WHERE s.class_id=? ORDER BY s.starts_at DESC, s.id DESC LIMIT ?",
             (class_id, limit)).fetchall()]
 
@@ -610,10 +625,11 @@ class SqliteInstructors(InstructorsPort):
     def instructor_sessions(self, instructor_id, start, end, limit):
         return [dict(r) for r in self.conn.execute(
             "SELECT s.id, s.starts_at, s.duration_hours, s.status,"
-            "       c.name AS class_name, c.colour,"
+            "       c.name AS class_name, c.colour, st.name AS studio_name,"
             "  (SELECT COUNT(*) FROM bookings b WHERE b.session_id=s.id"
             "     AND b.status='present') AS attended"
             "  FROM sessions s JOIN classes c ON c.id = s.class_id"
+            "  LEFT JOIN studios st ON st.id = s.studio_id"
             " WHERE s.instructor_id = ? AND s.starts_at >= ? AND s.starts_at < ?"
             " ORDER BY s.starts_at DESC, s.id DESC LIMIT ?",
             (instructor_id, start, end, limit)).fetchall()]

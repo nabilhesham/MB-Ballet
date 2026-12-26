@@ -24,6 +24,10 @@ class ClassIn(BaseModel):
     # nothing here writes it. See update_class below.
     duration_hours: float = 1.5
     level: Optional[str] = None
+    # The room this class is normally taught in. A default that cascades
+    # onto its upcoming sessions, exactly like instructor_id below -- and
+    # unlike duration_hours, which deliberately does not; see update_class.
+    studio_id: Optional[int] = None
     # A default, not a lock: what a new session falls back to when no
     # instructor is chosen, and what every upcoming session's instructor is
     # overwritten to when this changes (see update_class below).
@@ -53,7 +57,8 @@ def create_class(body: ClassIn):
         return {"id": repo.insert("classes", {
             "name": body.name, "description": body.description,
             "colour": body.colour, "duration_hours": body.duration_hours,
-            "level": body.level, "instructor_id": body.instructor_id})}
+            "level": body.level, "instructor_id": body.instructor_id,
+            "studio_id": body.studio_id})}
     finally:
         repo.close()
 
@@ -69,7 +74,8 @@ def update_class(clid: int, body: ClassIn):
             repo.update("classes", clid, {
                 "name": body.name, "description": body.description,
                 "colour": body.colour, "duration_hours": body.duration_hours,
-                "level": body.level, "instructor_id": body.instructor_id})
+                "level": body.level, "instructor_id": body.instructor_id,
+                "studio_id": body.studio_id})
             # The class's instructor is a default that cascades: every session
             # that hasn't happened yet is overwritten to match, whatever
             # instructor it had before — not just the ones with none. Past and
@@ -90,7 +96,18 @@ def update_class(clid: int, body: ClassIn):
             # anyway. A session's length is its own from the moment it is
             # scheduled; this field is only the value the form offers next
             # time. Changing it changes nothing already on the timetable.
-        return {"ok": True, "cascaded_sessions": cascaded}
+            #
+            # The **studio** does cascade, like the instructor: moving a
+            # class to the other room is what somebody means by editing it
+            # here, and a room changes nothing about when a session ends.
+            # The one thing it can hit is the other room being busy at that
+            # hour -- two classes legitimately run at once in two rooms --
+            # so a session that cannot move stays where it is and is named.
+            # See access.restudio_sessions().
+            rooms = access.restudio_sessions(repo, clid, body.studio_id)
+        return {"ok": True, "cascaded_sessions": cascaded,
+                "moved_sessions": rooms["moved"],
+                "studio_clashes": rooms["skipped"]}
     finally:
         repo.close()
 
@@ -102,6 +119,12 @@ def get_class(clid: int):
         c = repo.get("classes", clid)
         if not c:
             raise HTTPException(404, "no such class")
+        # The room, named. One `get` of a tiny row rather than a port
+        # change: the class page is the only screen that reads a single
+        # class, and classes_with_counts() already carries the name for
+        # the list.
+        room = repo.get("studios", c["studio_id"]) if c["studio_id"] else None
+        c["studio_name"] = room["name"] if room else None
         c["sessions"] = repo.class_sessions(clid, 80)
         # A month after their last plan here ran out, a client stops being
         # a student of this class. Nothing is deleted — see repo/ports.py.
