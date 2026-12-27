@@ -517,6 +517,38 @@ def _checked(resp: dict, what: str) -> dict:
     return resp
 
 
+def _response_of(exc: BaseException):
+    """
+    The HTTP response behind an exception, wherever the library put it.
+
+    **`pyezvizapi` raises `raise HTTPError from err` — its own exception
+    class, with no arguments and no `response` attribute.** The response is
+    on `err`, reachable only as `__cause__`; the library's own
+    `_http_error_status()` reads it exactly that way. An earlier version of
+    `_sent()` below looked at `exc.response` alone, found nothing and
+    re-raised, so a lock's refusal still reached `open_door()`'s catch-all:
+    the kiosk went on blaming the internet, the bind fallback went on never
+    running, and the console line came out as a bare
+
+        Door: Studio 2 did not open -- HTTPError:
+
+    with nothing after the colon, because that exception carries no message
+    either. The chain is walked rather than stepped once (a `from` can
+    nest) and bounded (a cycle in `__cause__` would hang the one path that
+    must never do anything but answer). A genuine network failure has a
+    `response` of None the whole way down, so it still falls through to the
+    catch-all and still reads as the internet — because then it is.
+    """
+    seen = 0
+    while exc is not None and seen < 5:
+        resp = getattr(exc, "response", None)
+        if resp is not None:
+            return resp
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return None
+
+
 def _sent(client, path: str, body: dict, what: str) -> dict:
     """
     One request, with a refusal that arrives as an HTTP error turned into a
@@ -541,7 +573,7 @@ def _sent(client, path: str, body: dict, what: str) -> dict:
     except DoorTrouble:
         raise
     except Exception as exc:                              # noqa: BLE001
-        resp = getattr(exc, "response", None)
+        resp = _response_of(exc)
         if resp is None:
             raise
         try:

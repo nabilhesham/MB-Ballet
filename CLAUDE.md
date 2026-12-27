@@ -3091,6 +3091,29 @@ raises. `_sent()` is the fix — any error carrying a response becomes a
 `DoorTrouble` with the body in `technical`, and one carrying no response is
 re-raised, so a real network failure still reads as the internet.
 
+**And "carrying a response" is not where it looked.** `pyezvizapi` raises
+`raise HTTPError from err` — its own class, with **no arguments and no
+`response` attribute** — so `_sent()`'s first version read `exc.response`,
+found nothing, re-raised, and every word above went on being true: the
+kiosk blamed the internet and the fallback never ran. The console said
+
+```
+Door: Studio 2 did not open -- HTTPError:
+```
+
+with nothing after the colon, because that exception carries no message
+either, and an empty half of a two-part failure is the shape to recognise
+here — `technical` is only ever empty when nothing read the body. The
+response is on the `requests.HTTPError` underneath, reachable as
+`__cause__`, which is how the library's own `_http_error_status()` reads
+it; `door._response_of()` walks that chain (bounded — a cycle would hang
+the one path that must never do anything but answer) and is the single
+place that knows where a response hides. **A test must raise that exact
+shape**: hanging a `response` on the exception itself is a shape the
+library never produces, and both the unit and the route test passed that
+way while the academy's second lock went on failing. `tests/test_door.py`
+builds it once, in `_bare_http_error()`.
+
 **The lock is told the unlock came from a bound phone**, which is why a
 terminal has to be named at all. The most recently used real phone on the
 account is picked, skipping this integration's own terminal.

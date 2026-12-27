@@ -933,3 +933,75 @@ def test_a_named_terminal_still_opens_the_lock_that_wants_it(monkeypatch, tmp_pa
 
     assert door.open_door("BK5433491", "Studio 2")["ok"] is True
     assert tried == ["s1u1", "s0u0"], "named terminal, then the newest"
+
+
+def _bare_http_error(body='{"meta":{"code":98324}}', status=400):
+    """
+    The shape `pyezvizapi` really raises: `raise HTTPError from err`.
+
+    No arguments, no message, **no `response` attribute** -- the response
+    hangs off `__cause__`. Reading `exc.response` alone finds nothing, which
+    is how a lock's refusal reached `open_door()`'s catch-all and the kiosk
+    reported the internet for a lock that had answered in 30ms.
+    """
+    class HTTPError(Exception):
+        """Bare, exactly as the library raises its own."""
+
+    inner = Exception()                       # stands in for requests.HTTPError
+    inner.response = type("R", (), {"status_code": status, "text": body})()
+    exc = HTTPError()
+    exc.__cause__ = inner
+    return exc
+
+
+def test_the_response_is_found_through_the_cause_chain():
+    """Where the library puts it, not where a tidier library would."""
+    exc = _bare_http_error()
+    assert getattr(exc, "response", None) is None, "the premise of the bug"
+    assert door._response_of(exc).status_code == 400
+
+    # A `from` can nest, so the chain is walked rather than stepped once.
+    outer = Exception()
+    outer.__cause__ = exc
+    assert door._response_of(outer).status_code == 400
+
+    # A genuine network failure carries none the whole way down, so it falls
+    # through to the catch-all and still reads as the internet.
+    assert door._response_of(OSError("connection reset")) is None
+
+
+def test_a_cycle_in_the_cause_chain_does_not_hang():
+    """The one path that must never do anything but answer."""
+    a, b = Exception(), Exception()
+    a.__cause__, b.__cause__ = b, a
+    assert door._response_of(a) is None
+
+
+def test_a_bare_http_error_becomes_a_refusal_the_fallback_can_catch(monkeypatch):
+    """
+    `_sent()` must turn it into a DoorTrouble carrying the body. That is
+    what makes the bind fallback run at all -- it catches DoorTrouble, so
+    for as long as this re-raised, the second lock could not recover.
+    """
+    monkeypatch.setenv("EZVIZ_EMAIL", "desk@example.com")
+
+    class Fake:
+        def _request_json(self, method, path, json_body=None):
+            raise _bare_http_error()
+
+    with pytest.raises(door.DoorTrouble) as caught:
+        door._unlock(Fake(), "BK5433491", "s1u1")
+
+    assert "internet" not in caught.value.plain, caught.value.plain
+    assert "400" in caught.value.technical
+    assert "98324" in caught.value.technical
+
+
+def test_a_network_failure_is_still_the_internet(monkeypatch):
+    """No response anywhere: re-raised, so open_door() names the internet."""
+    class Fake:
+        def _request_json(self, method, path, json_body=None):
+            raise OSError("getaddrinfo failed")
+
+    with pytest.raises(OSError):
+        door._unlock(Fake(), "BK5433491", "s1u1")
