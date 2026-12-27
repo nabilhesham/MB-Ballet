@@ -3094,6 +3094,18 @@ refused, so the serial, the session and the route were never the problem.
 Both locks report the same model, the same firmware and the same
 `DoorLock`/`0` route, so the bind is the only thing left that differs.
 
+**The two want opposite binds, and that was checked rather than assumed:**
+
+| | phone bind | newest terminal |
+|---|---|---|
+| `BK5433560`, 16 users | opens | refused |
+| `BK5433491`, 1 user | refused | opens |
+
+So there is no single rule to collapse these into — which is what makes the
+per-lock cache below a requirement and not a tidiness. Both rows were run
+against the real locks; `tests/test_door.py` holds the pair, including that
+each lock's second unlock is warm.
+
 **So the retry varies the terminal, where it used to repeat itself.** On a
 rejection `open_door()` called `_fetch_bind_code(client)` a second time —
 the same rule over the same terminal list, which re-picks the identical
