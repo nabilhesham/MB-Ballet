@@ -17,6 +17,7 @@ EZVIZ's wire format anyway. It is the shape around it:
     token is re-saved even when the unlock failed.
 """
 
+import time
 import json
 import os
 import stat
@@ -655,3 +656,57 @@ def test_the_open_call_still_works_with_no_arguments(client, monkeypatch):
     assert client.post("/api/access/door/open").json()["ok"] is True
     # The .env serial, and no room to name.
     assert seen == [("BK5433560", None)]
+
+
+# ------------------------------------------- an expired session is said,
+#                                              not discovered at the counter
+
+def _jwt(exp):
+    """A session_id of the shape EZVIZ mints: three dot-separated b64 parts."""
+    import base64, json as _json
+    head = base64.urlsafe_b64encode(b'{"alg":"HS384"}').rstrip(b"=").decode()
+    body = base64.urlsafe_b64encode(
+        _json.dumps({"exp": exp, "iss": "ezviz_app"}).encode()).rstrip(b"=").decode()
+    return f"{head}.{body}.signature"
+
+
+def test_the_expiry_is_read_out_of_the_cached_session():
+    assert door.session_expiry({"session_id": _jwt(1791228119)}) == 1791228119
+
+
+def test_an_unreadable_token_shape_says_nothing_rather_than_guessing():
+    """
+    Fails soft at every step: putting "your session expired" on the screen
+    for a session that is fine would be worse than the silence this
+    replaces.
+    """
+    for token in ({"session_id": "not-a-jwt"}, {"session_id": 7}, {},
+                  {"session_id": "a.!!!notb64!!!.c"}):
+        assert door.session_expiry(token) is None
+
+
+def test_startup_says_when_the_saved_session_has_expired(monkeypatch, tmp_path):
+    """
+    The academy ran for nearly three months on a session that expired in
+    October. The banner said "using the EZVIZ session in ..." every
+    morning and the kiosk said "Could not reach EZVIZ"; nothing named the
+    one fact behind both.
+    """
+    stale = {"session_id": _jwt(int(time.time()) - 86400), "username": "x"}
+    monkeypatch.setattr(door, "_load_token", lambda: stale)
+
+    problem = door.session_problem()
+
+    assert "expired on" in problem
+    assert "sign in again" in problem
+
+
+def test_a_live_session_is_still_no_problem_at_all(monkeypatch):
+    fresh = {"session_id": _jwt(int(time.time()) + 86400), "username": "x"}
+    monkeypatch.setattr(door, "_load_token", lambda: fresh)
+    assert door.session_problem() == ""
+
+
+def test_a_session_whose_expiry_cannot_be_read_is_not_called_expired(monkeypatch):
+    monkeypatch.setattr(door, "_load_token", lambda: {"session_id": "opaque"})
+    assert door.session_problem() == ""

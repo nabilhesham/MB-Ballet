@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import access
+import config
 import db
 import repo as data
 
@@ -34,6 +35,29 @@ class StudioIn(BaseModel):
 
 
 # ---------------------------------------------------------------- helpers
+def _serial(raw):
+    """
+    The serial to store, or a refusal naming what is wrong with it.
+
+    **Refused rather than cleaned**, unlike the `.env` seed. There a
+    trailing `# comment` is a known artefact of the file's own syntax and
+    dropping it is unambiguous; here somebody typed into a field labelled
+    DOOR LOCK SERIAL, and a value that is not one usually means the whole
+    thing was pasted from somewhere -- silently keeping its first word
+    would store a serial nobody chose and open nothing, which is the
+    failure this whole path has already produced once.
+    """
+    v = (raw or "").strip()
+    if not v:
+        return None
+    if not config.looks_like_a_serial(v):
+        raise HTTPException(400, "That does not look like a lock serial. It "
+                                 "is on the EZVIZ device page under Device "
+                                 "Information, and looks like BK5433560 -- "
+                                 "letters and digits, with nothing after it.")
+    return v.upper()
+
+
 def _counts(repo, studios):
     """
     How much is riding on each room: classes that call it home, and sessions
@@ -87,7 +111,7 @@ def create_studio(body: StudioIn):
             raise HTTPException(400, "Give the room a name.")
         return {"id": repo.insert("studios", {
             "name": name, "notes": body.notes,
-            "lock_serial": (body.lock_serial or "").strip() or None})}
+            "lock_serial": _serial(body.lock_serial)})}
     finally:
         repo.close()
 
@@ -101,7 +125,7 @@ def update_studio(sid: int, body: StudioIn):
             raise HTTPException(400, "Give the room a name.")
         if not repo.update("studios", sid, {
                 "name": name, "notes": body.notes,
-                "lock_serial": (body.lock_serial or "").strip() or None}):
+                "lock_serial": _serial(body.lock_serial)}):
             raise HTTPException(404, "no such studio")
         return {"ok": True}
     finally:

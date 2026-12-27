@@ -2748,7 +2748,18 @@ def _wire_locks(repo, studios) -> int:
     wired = 0
     for r in studios:
         serial = want.get(r["name"])
-        if serial and not r["lock_serial"]:
+        # **A stored value that is not a serial counts as blank.** The
+        # Studios screen refuses one now, so the only way a room holds such
+        # a value is the bug that put it there: an inline `# comment` in
+        # `.env` travelling into the column as part of the serial. Leaving
+        # it would mean a room permanently pointing at nothing, since this
+        # never overwrites -- and the academy's own Studio 2 is in exactly
+        # that state. This is the repair, and it cannot reach a serial
+        # somebody typed, because that one is a serial.
+        held = r["lock_serial"]
+        if held and not config.looks_like_a_serial(held):
+            held = None
+        if serial and not held:
             repo.update("studios", r["id"], {"lock_serial": serial})
             wired += 1
     return wired

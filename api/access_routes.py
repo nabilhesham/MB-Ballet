@@ -373,5 +373,19 @@ def open_door(body: DoorOpenIn = None):
     finally:
         repo.close()
     r = door.open_door(target["serial"], target["name"])
+    # .get throughout: this is the failure path, and it must not be the
+    # thing that raises.
+    if not r.get("ok"):
+        # **The console is where a door fault is explained, and this line is
+        # what was missing.** `detail` is the sentence reception reads and
+        # `technical` is the code or the exception behind it -- the kiosk
+        # deliberately never shows the second, so with nothing printing it
+        # either, every failure on that screen read "Could not reach EZVIZ"
+        # whatever had actually gone wrong. That is the catch-all branch in
+        # door.open_door(), so it covers an expired session, a refused bind
+        # and a serial the cloud does not know, with nothing to tell them
+        # apart from the laptop that hit it.
+        print(f"  Door: {target['name'] or 'the lock'} did not open -- "
+              f"{r.get('technical') or r.get('detail')}", flush=True)
     # Which room, so the kiosk can say it without resolving anything itself.
     return {**r, "studio_id": target["studio_id"], "studio": target["name"]}
