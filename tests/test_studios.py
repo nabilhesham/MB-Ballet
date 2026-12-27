@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import access
+import config
 import door
 import db
 from fixtures import add_session
@@ -693,3 +694,83 @@ def test_with_no_lock_configured_at_all_neither_room_gets_one(repo, monkeypatch)
     assert access.door_rooms(repo) == [
         {"id": r["id"], "name": r["name"], "source": "none", "door": False}
         for r in repo.find("studios", sort=[("name", 1), ("id", 1)])]
+
+
+# --------------------------------------------- a serial is one word, and
+#                                                a comment is not part of it
+#
+# The academy's own `.env` was written with the serial and an explanatory
+# comment on one line. config.load_env() keeps an inline `# comment` as part
+# of the value deliberately (a password may contain a `#`), so the serial
+# reaching the cloud was "BK5433491   # STUDIO 2 -- ..." -- in a URL, where
+# `#` starts a fragment. It came back as the catch-all "Could not reach
+# EZVIZ", naming the internet for a typo in a comment.
+
+def test_a_trailing_comment_is_not_part_of_the_serial(monkeypatch):
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560  # Studio 1 -- old door")
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491\t# Studio 2 -- new lock")
+
+    assert config.ezviz_serials() == ["BK5433560", "BK5433491"]
+    assert config.ezviz_serial() == "BK5433560"
+
+
+def test_an_ordinary_serial_is_untouched(monkeypatch):
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "  bk5433560 ")
+    assert config.ezviz_serial() == "BK5433560"
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "")
+    assert config.ezviz_serial() == ""
+
+
+def test_the_screen_refuses_a_serial_that_is_not_one(client):
+    """
+    Refused rather than cleaned, unlike the .env seed: somebody typed into
+    a field, and silently keeping the first word would store a serial they
+    did not choose.
+    """
+    a = client.academy
+    r = client.put(f"/api/studios/{a.studio2}",
+                   json={"name": "Studio 2",
+                         "lock_serial": "BK5433491 # the new lock"})
+
+    assert r.status_code == 400
+    assert "does not look like a lock serial" in r.json()["detail"]
+    # And nothing was written.
+    assert a.repo.get("studios", a.studio2)["lock_serial"] != "BK5433491 # the new lock"
+
+
+def test_a_good_serial_still_saves_and_is_upper_cased(client):
+    a = client.academy
+    r = client.put(f"/api/studios/{a.studio2}",
+                   json={"name": "Studio 2", "lock_serial": " bk5433491 "})
+
+    assert r.status_code == 200
+    assert a.repo.get("studios", a.studio2)["lock_serial"] == "BK5433491"
+
+
+def test_a_room_already_holding_junk_is_repaired_on_the_next_start(repo, monkeypatch):
+    """
+    The academy's Studio 2 is in this state right now: the bad serial was
+    written into the row before the screen refused one. _wire_locks() never
+    overwrites, so without this the room would point at nothing for ever.
+    """
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
+    repo.delete_where("studios", {})
+    access.ensure_studios(repo)
+    two = repo.find_one("studios", {"name": "Studio 2"})
+    repo.update("studios", two["id"],
+                {"lock_serial": "BK5433491   # STUDIO 2 -- THE NEW LOCK"})
+
+    assert access.ensure_studios(repo)["wired"] == 1
+    assert repo.get("studios", two["id"])["lock_serial"] == "BK5433491"
+
+
+def test_the_repair_cannot_reach_a_serial_somebody_typed(repo, monkeypatch):
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
+    repo.delete_where("studios", {})
+    access.ensure_studios(repo)
+    two = repo.find_one("studios", {"name": "Studio 2"})
+    repo.update("studios", two["id"], {"lock_serial": "BK-CORRECTED"})
+
+    assert access.ensure_studios(repo)["wired"] == 0
+    assert repo.get("studios", two["id"])["lock_serial"] == "BK-CORRECTED"

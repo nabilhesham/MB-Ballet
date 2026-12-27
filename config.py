@@ -305,9 +305,48 @@ def mongo_hosts() -> str:
 # ezviz_token_file().
 
 
+def _serial(raw: str) -> str:
+    """
+    The serial out of a setting, which is its **first word** and nothing
+    after it.
+
+    A serial is a device id -- letters and digits, never a space -- so the
+    first token is the whole of it. That is not tidiness: this parser keeps
+    an inline `# comment` as part of the value (deliberately, see
+    `_unquote()` -- a password or a Mongo URI may legitimately contain a
+    `#`), and the academy's own `.env` was written
+
+        EZVIZ_LOCK_SERIAL_2=BK5433491   # Studio 2 -- the new lock
+
+    which made the serial `BK5433491   # STUDIO 2 -- THE NEW LOCK`. It was
+    then written onto the room by ensure_studios() and sent to the cloud in
+    a URL, where a `#` begins a fragment -- so the unlock went somewhere
+    that is not a lock and came back as the catch-all "Could not reach
+    EZVIZ", naming the internet for a typo in a comment.
+
+    Narrow on purpose: it fixes the one setting where a space cannot be
+    part of the value, and leaves every other key reading exactly as
+    written.
+    """
+    return (raw or "").strip().split()[0].upper() if (raw or "").strip() else ""
+
+
+def looks_like_a_serial(value: str) -> bool:
+    """
+    Is this a device serial rather than something that got pasted in with
+    it? Letters, digits and dashes, 6 to 32 of them.
+
+    One rule, so what `.env` seeds, what the Studios screen accepts and
+    what a stored row is trusted for cannot disagree -- the same shape
+    `identity.looks_like_a_number()` has.
+    """
+    v = (value or "").strip()
+    return 6 <= len(v) <= 32 and all(c.isalnum() or c == "-" for c in v)
+
+
 def ezviz_serial() -> str:
     """The lock's serial, e.g. BK5433560. Empty means no door is set up."""
-    return (os.environ.get("EZVIZ_LOCK_SERIAL") or "").strip().upper()
+    return _serial(os.environ.get("EZVIZ_LOCK_SERIAL"))
 
 
 def ezviz_serials() -> list:
@@ -323,8 +362,7 @@ def ezviz_serials() -> list:
     DEFAULT_STUDIOS names two; a third room gets its serial typed in,
     which is where every later change goes anyway.
     """
-    return [ezviz_serial(),
-            (os.environ.get("EZVIZ_LOCK_SERIAL_2") or "").strip().upper()]
+    return [ezviz_serial(), _serial(os.environ.get("EZVIZ_LOCK_SERIAL_2"))]
 
 
 def ezviz_region() -> str:

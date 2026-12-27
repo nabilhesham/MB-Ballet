@@ -44,6 +44,7 @@ module-level import would turn that into an app that will not start at all.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import stat
@@ -197,6 +198,41 @@ def _read_token():
     return None
 
 
+def session_expiry(token: dict = None):
+    """
+    When the cached session stops being accepted, as an epoch, or None when
+    that cannot be read.
+
+    **The session is a JWT and its expiry is in the clear**, so this is a
+    base64 decode of the middle segment and no verification of anything --
+    EZVIZ signs it and only EZVIZ checks it. Nothing here treats the answer
+    as authority; it exists so that a session which died months ago can be
+    *said* rather than discovered as "Could not reach EZVIZ" with a client
+    at the counter.
+
+    Fails soft, every step of the way: a token shape this does not
+    recognise returns None and the caller says nothing, which is exactly
+    what happened before this existed. The alternative -- guessing -- would
+    put "your session expired" on a screen for a session that is fine.
+    """
+    token = token if token is not None else _load_token()
+    if not token:
+        return None
+    raw = token.get("session_id")
+    if not isinstance(raw, str):
+        return None
+    parts = raw.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        body = parts[1]
+        body += "=" * (-len(body) % 4)          # JWT base64 drops the padding
+        exp = json.loads(base64.urlsafe_b64decode(body)).get("exp")
+    except Exception:                                     # noqa: BLE001
+        return None
+    return exp if isinstance(exp, (int, float)) else None
+
+
 def session_file() -> str:
     """
     Which of `token_paths()` the session is actually being read from, or "".
@@ -294,7 +330,24 @@ def session_problem() -> str:
     for itself, so a missing file is not a problem there and this says
     nothing -- the same condition `_client()` falls through on.
     """
-    if _load_token():
+    token = _load_token()
+    if token:
+        # **A session that is present and dead is not the same as one that
+        # is present and good**, and this used to answer "" for both. The
+        # academy's own laptop ran for nearly three months on a session that
+        # had expired in October: the banner said "using the EZVIZ session
+        # in ..." every morning, the kiosk said "Could not reach EZVIZ", and
+        # nothing anywhere named the one fact that explains both.
+        #
+        # It is a warning rather than a refusal: the library renews from the
+        # refresh token on a real 401, so an expired session is often still
+        # workable -- and when it is not, this is the sentence that says why.
+        exp = session_expiry(token)
+        if exp and exp < time.time():
+            when = time.strftime("%d %b %Y", time.localtime(exp))
+            return (f"the saved EZVIZ session expired on {when} -- if the "
+                    f"door stops opening, sign in again with the unlock "
+                    f"script and copy {config.ezviz_token_file()} back in")
         return ""
     if os.environ.get("EZVIZ_EMAIL") and os.environ.get("EZVIZ_PASSWORD"):
         return ""

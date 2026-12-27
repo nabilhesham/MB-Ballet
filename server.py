@@ -169,10 +169,21 @@ async def _lifespan(app):
     if door.configured():
         problem = door.session_problem()
         if problem:
-            print(f"  No door yet: {problem}.")
-            print("  Copy .ezviz_token.json in beside the database, or beside "
-                  "what you launched.")
-            print("  Check-ins still work; reception opens the door by hand.")
+            # **Two problems, two remedies.** A session that is missing is
+            # copied in; one that is merely out of date is already sitting
+            # there, and telling somebody to copy in the file they are
+            # looking at explains nothing -- the same distinction
+            # door._no_session() makes one level down. An expired session
+            # is a warning rather than a refusal, because the library
+            # renews from the refresh token on a real 401.
+            stale = "expired on" in problem
+            print(f"  {'Door' if stale else 'No door yet'}: {problem}.")
+            if not stale:
+                print("  Copy .ezviz_token.json in beside the database, or "
+                      "beside what you launched.")
+            print(f"  Check-ins {'are unaffected' if stale else 'still work'}; "
+                  f"reception opens the door by hand "
+                  f"{'if it does not open' if stale else ''}".rstrip() + ".")
         else:
             # Which file, not just that there is one. "The session is right
             # there and it says there is none" is the report this answers,

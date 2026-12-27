@@ -1149,6 +1149,30 @@ system and everything else follows from it:
   the door section), and the academy types it in on the Studios screen
   rather than editing a file.
 
+  **A serial is its first word, and that is not tidiness.**
+  `config._serial()` takes one token; `config.looks_like_a_serial()` is the
+  shape (6–32 of letters, digits and dashes). The academy's `.env` was
+  written `EZVIZ_LOCK_SERIAL_2=BK5433491   # Studio 2 -- the new lock`, and
+  this parser keeps an inline `# comment` as part of the value *on purpose*
+  (a password or a Mongo URI may contain a `#` — see `_unquote()`). So the
+  serial became `BK5433491   # STUDIO 2 -- THE NEW LOCK`, was written onto
+  the room by `ensure_studios()`, and went to the cloud inside a URL, where
+  `#` begins a fragment — the unlock went somewhere that is not a lock and
+  came back as the catch-all "Could not reach EZVIZ", naming the internet
+  for a typo in a comment. A serial is a device id and never contains a
+  space, so one token is the whole of it; the fix is deliberately narrow
+  and leaves every other key reading exactly as written.
+
+  **The Studios screen refuses such a value rather than cleaning it**, and
+  the asymmetry is the point: in `.env` a trailing comment is a known
+  artefact of the file's own syntax, so dropping it is unambiguous, while
+  somebody typing into a field labelled DOOR LOCK SERIAL has usually pasted
+  the whole of something — silently keeping its first word would store a
+  serial nobody chose and open nothing. **And `_wire_locks()` treats a
+  stored value that is not a serial as blank**, which is the repair for the
+  rows already written that way: it cannot reach a serial somebody typed,
+  because that one is a serial.
+
   **`.env` seeds it, one key per room: `EZVIZ_LOCK_SERIAL` is Studio 1's
   and `EZVIZ_LOCK_SERIAL_2` is Studio 2's.** `access._wire_locks()` copies
   them onto the matching room **by name**, on every start, and that is a
@@ -3059,7 +3083,20 @@ is still on screen.
 is the whole sentence reception reads and ends in what to do ("The lock did
 not open — open the door by hand"), and `technical` carries the code or the
 exception. The kiosk shows the first and never the second; the route prints
-the second, which is the only thing that explains a fault weeks later.
+the second to the console, which is the only thing that explains a fault
+weeks later.
+
+**That print is new, and its absence cost an evening.** This document said
+the route printed it for a long time before the route did. So every door
+failure on the academy's laptop read `Could not reach EZVIZ — check the
+internet` and *nothing else existed anywhere* — that sentence is
+`open_door()`'s catch-all `except Exception`, so it is equally the answer
+for an expired session, a bind the lock has stopped accepting and a serial
+the cloud has never heard of. It named the internet for a corrupted serial
+and for a session three months out of date, and the laptop that hit it had
+no second line to read. `api/access_routes.py`'s `open_door` prints it now,
+with `.get()` throughout, because the failure path must not be the thing
+that raises.
 
 **The answer is said twice, and both are deliberate.** `doorSay()` writes
 the amber line under the verdict, which is where it *stays* while the client
@@ -3297,6 +3334,27 @@ report: either they are on the same two files or they are not. The
 session's and the bind's *contents* never leave — a path is not a
 credential, both of those files are, and this server answers on 127.0.0.1
 only.
+
+**An expired session is said rather than discovered at the counter.**
+`door.session_expiry()` reads the `exp` claim out of the cached session —
+it is a JWT and the claim is in the clear, so this is a base64 decode and
+no verification of anything; EZVIZ signs it and only EZVIZ checks it. It
+matters because `session_problem()` used to ask only whether the file
+*loaded*: the academy's laptop ran for nearly three months on a session
+that expired on 5 October, printing "using the EZVIZ session in ..." every
+morning while the kiosk said "Could not reach EZVIZ", with nothing anywhere
+naming the one fact behind both.
+
+It is a **warning, not a refusal** — the library renews from the refresh
+token on a real 401, so an expired session often still works, and when it
+does not this is the sentence that says why. It **fails soft at every
+step**: a token shape it does not recognise returns None and the banner
+says nothing, which is exactly the old behaviour. Putting "your session
+expired" on a screen for a session that is fine would be worse than the
+silence it replaces. The banner distinguishes the two remedies, the same
+split `_no_session()` makes: a missing session is copied in, an expired one
+is already sitting there and telling somebody to copy in the file they are
+looking at explains nothing.
 
 **The startup banner reports it, and the launchers cannot.** `start.sh` and
 `START.bat` check for the *library*, which is about the environment they
