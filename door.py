@@ -369,7 +369,28 @@ def _client():
 
     token = _load_token()
     if token:
-        return EzvizClient(token=token, timeout=TIMEOUT_S)
+        # **The account is handed over beside the token, and that one
+        # argument is what lets a dead session recover.** The library
+        # refreshes from the refresh token on a real 401 -- but when the
+        # refresh token is *itself* rejected it re-raises unless the client
+        # was given an account to fall back to, which is exactly
+        #
+        #     Token expired, Login with username and password required:
+        #     {"meta":{"code":403, ...}}
+        #
+        # the sentence the academy's laptop hit after its session had been
+        # dead for three months. Nothing here makes a network call, so the
+        # warm path is still the two round trips it is supposed to be.
+        #
+        # A packaged build has no password baked (deliberately -- see the CI
+        # note in Files), so there it passes None and behaves exactly as
+        # before. A fallback login can still want an SMS code and there is no
+        # console to type one into; that raises, is reported as a sentence,
+        # and the remedy is scripts/ezviz_signin.py.
+        return EzvizClient(os.environ.get("EZVIZ_EMAIL") or None,
+                           os.environ.get("EZVIZ_PASSWORD") or None,
+                           config.ezviz_region(),
+                           token=token, timeout=TIMEOUT_S)
 
     email = os.environ.get("EZVIZ_EMAIL")
     password = os.environ.get("EZVIZ_PASSWORD")

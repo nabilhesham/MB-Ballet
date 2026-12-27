@@ -710,3 +710,58 @@ def test_a_live_session_is_still_no_problem_at_all(monkeypatch):
 def test_a_session_whose_expiry_cannot_be_read_is_not_called_expired(monkeypatch):
     monkeypatch.setattr(door, "_load_token", lambda: {"session_id": "opaque"})
     assert door.session_problem() == ""
+
+
+# --------------------------------------- a dead session can sign in again
+
+def test_the_cached_session_is_built_with_the_account_beside_it(monkeypatch):
+    """
+    pyezvizapi refreshes from the refresh token on a 401, but re-raises when
+    that is refused *unless* the client holds an account to fall back to.
+    Without this, a session too old to renew answered
+
+        Token expired, Login with username and password required
+
+    and the only way out was a script. The app had the credentials sitting
+    in `.env` the whole time.
+    """
+    built = {}
+
+    class Client:
+        def __init__(self, account=None, password=None, url=None, **kw):
+            built.update(account=account, password=password, url=url, kw=kw)
+
+    monkeypatch.setattr(door, "_load_token", lambda: {"session_id": "old"})
+    monkeypatch.setenv("EZVIZ_EMAIL", "someone@example.com")
+    monkeypatch.setenv("EZVIZ_PASSWORD", "placeholder")
+    monkeypatch.setitem(sys.modules, "pyezvizapi",
+                        type(sys)("pyezvizapi"))
+    sys.modules["pyezvizapi"].EzvizClient = Client
+
+    door._client()
+
+    assert built["account"] == "someone@example.com"
+    assert built["password"] == "placeholder"
+    assert built["kw"]["token"] == {"session_id": "old"}
+
+
+def test_a_packaged_build_with_no_password_still_builds_a_client(monkeypatch):
+    """
+    EZVIZ_PASSWORD is deliberately never baked, so there this passes None
+    and behaves exactly as it did before -- the security split is unchanged.
+    """
+    built = {}
+
+    class Client:
+        def __init__(self, account=None, password=None, url=None, **kw):
+            built.update(account=account, password=password)
+
+    monkeypatch.setattr(door, "_load_token", lambda: {"session_id": "old"})
+    monkeypatch.delenv("EZVIZ_EMAIL", raising=False)
+    monkeypatch.delenv("EZVIZ_PASSWORD", raising=False)
+    monkeypatch.setitem(sys.modules, "pyezvizapi", type(sys)("pyezvizapi"))
+    sys.modules["pyezvizapi"].EzvizClient = Client
+
+    door._client()
+
+    assert built == {"account": None, "password": None}
