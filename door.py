@@ -517,21 +517,57 @@ def _checked(resp: dict, what: str) -> dict:
     return resp
 
 
+def _sent(client, path: str, body: dict, what: str) -> dict:
+    """
+    One request, with a refusal that arrives as an HTTP error turned into a
+    DoorTrouble rather than left to the catch-all.
+
+    `_checked()` above covers a rejection sent as HTTP 200 with a code in
+    the body. **A lock can also refuse with 400**, the reason in the body
+    just the same —
+
+        {"meta":{"code":98324,"message":"manage failed!",
+         "moreInfo":{"deviceMeta":{"code":"0x00018014"}}}}
+
+    — and the library raises before `_checked()` can read any of it. That
+    landed in `open_door()`'s `except Exception`, so the kiosk said "could
+    not reach EZVIZ, check the internet" about a lock that had answered in
+    30ms, and the bind fallback — which catches DoorTrouble — never ran. A
+    genuine network failure has no response at all and is re-raised, so it
+    still reads as the internet, because then it is.
+    """
+    try:
+        return _checked(client._request_json("PUT", path, json_body=body), what)
+    except DoorTrouble:
+        raise
+    except Exception as exc:                              # noqa: BLE001
+        resp = getattr(exc, "response", None)
+        if resp is None:
+            raise
+        try:
+            detail = (resp.text or "")[:500]
+        except Exception:                                 # noqa: BLE001
+            detail = ""
+        raise DoorTrouble(
+            "The lock did not open — open the door by hand",
+            f"{what} refused: HTTP {getattr(resp, 'status_code', '?')} "
+            f"{detail}".strip()) from exc
+
+
 def _unlock(client, serial: str, bind_code: str) -> None:
     base = f"/v3/iot-feature/action/{serial}/DoorLock/0/DoorLockMgr"
-    got = _checked(client._request_json(
-        "PUT", f"{base}/QueryRemoteUnlockRandomCode", json_body={"value": {}}),
-        "The one-time code request")
+    got = _sent(client, f"{base}/QueryRemoteUnlockRandomCode", {"value": {}},
+                "The one-time code request")
     random_code = (got.get("data") or {}).get("randomCode")
     if not random_code:
         raise DoorTrouble("The lock did not open — open the door by hand",
                           f"no randomCode in {got}")
-    _checked(client._request_json("PUT", f"{base}/RemoteUnlockReq", json_body={
+    _sent(client, f"{base}/RemoteUnlockReq", {
         "value": {"unLockInfo": {
             "bindCode": bind_code, "randomCode": random_code,
             "type": REMOTE_UNLOCK_TYPE,
             "userName": os.environ.get("EZVIZ_EMAIL") or "",
-        }}}), "The unlock")
+        }}}, "The unlock")
 
 
 # ---------------------------------------------------------------- the door
