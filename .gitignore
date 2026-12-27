@@ -5,6 +5,14 @@
 # committed. door.py writes them 0600 beside academy.db.
 .ezviz_token.json
 .ezviz_token.json.bind
+# Every shape door.py reads or writes: the per-lock binds (.bind.<serial>),
+# and the dot-less names accepted because Explorer will not rename a file to
+# one beginning with a dot. All of these grant door access -- see the
+# security notes in CLAUDE.md.
+.ezviz_token.json.bind.*
+ezviz_token.json
+ezviz_token.json.bind
+ezviz_token.json.bind.*
 
 academy.db
 academy.db-wal

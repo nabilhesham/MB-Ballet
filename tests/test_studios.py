@@ -774,3 +774,61 @@ def test_the_repair_cannot_reach_a_serial_somebody_typed(repo, monkeypatch):
 
     assert access.ensure_studios(repo)["wired"] == 0
     assert repo.get("studios", two["id"])["lock_serial"] == "BK-CORRECTED"
+
+
+def test_the_kiosk_opens_both_rooms_though_they_want_different_binds(
+        client, monkeypatch, tmp_path):
+    """
+    End to end through the route, with the real `open_door` rather than a
+    stub of it: the academy's two locks accept opposite terminals (see the
+    table in CLAUDE.md), so this is the case the fallback exists for and the
+    one the kiosk's two buttons actually hit.
+
+        BK5433560 -- opens on the phone bind, refuses the newest
+        BK5433491 -- refuses the phone bind, opens on the newest
+    """
+    a = client.academy
+    a.repo.update("studios", a.studio1, {"lock_serial": "BK5433560"})
+    a.repo.update("studios", a.studio2, {"lock_serial": "BK5433491"})
+
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+
+    class Fake:                      # newest first: ours, then the phone
+        _token = {"feature_code": "s0"}
+        def get_terminals(self):
+            return {"terminals": [
+                {"sign": "s0", "userId": "u0", "name": "Hassio",
+                 "lastModifytime": "2026-12-27"},
+                {"sign": "s1", "userId": "u1", "name": "SM-F971B",
+                 "lastModifytime": "2026-11-24"}]}
+
+    ours, phone = "s0u0", "s1u1"
+    accepts = {"BK5433560": phone, "BK5433491": ours}
+    tried = {}
+
+    def _unlock(_client, serial, bind_code):
+        tried.setdefault(serial, []).append(bind_code)
+        if bind_code != accepts[serial]:
+            raise door.DoorTrouble("The lock did not open — open it by hand",
+                                   "deviceMeta 0x00018014")
+
+    monkeypatch.setattr(door, "_client", lambda: Fake())
+    monkeypatch.setattr(door, "_unlock", _unlock)
+
+    one = client.post("/api/access/door/open",
+                      json={"studio_id": a.studio1}).json()
+    two = client.post("/api/access/door/open",
+                      json={"studio_id": a.studio2}).json()
+
+    assert one["ok"] is True and one["studio"] == "Studio 1"
+    assert two["ok"] is True and two["studio"] == "Studio 2"
+    assert tried["BK5433560"] == [phone], "Studio 1 opens first time"
+    assert tried["BK5433491"] == [phone, ours], "Studio 2 falls back once"
+
+    # The second press of Studio 2 is warm: it remembered its own bind.
+    tried.clear()
+    assert client.post("/api/access/door/open",
+                       json={"studio_id": a.studio2}).json()["ok"] is True
+    assert tried["BK5433491"] == [ours]
