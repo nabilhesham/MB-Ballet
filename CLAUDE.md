@@ -3113,6 +3113,15 @@ bind. It could not succeed and only spent a round trip. It now asks for the
 `newest` terminal instead, and gives up when that is the bind it already
 tried, so a genuine refusal is still asked once.
 
+**The fallback ignores `EZVIZ_TERMINAL`, and that was nearly the whole fix
+undone.** That setting names one terminal and is checked before the pick, so
+honouring it on a retry whose entire purpose is to name a *different* one
+hands back the same bind — the no-op this retry was changed to stop being.
+The academy's own `.env` sets it, so the kiosk would have gone on failing on
+Studio 2 with every unit test passing. The name filter now applies to the
+ordinary pick only; a lock that refuses the named terminal is exactly the
+case the fallback is for.
+
 **And a bind that had to be varied is cached against that lock, not over
 the shared file.** One account, one session, one bind was right while there
 was one lock; two locks wanting different terminals means a single cached
@@ -3121,6 +3130,17 @@ Studio 1 fail on its next unlock. `_bind_file(serial)` is that per-lock
 file, `_load_bind(serial)` prefers it, and it is written only after the
 fallback has actually opened the door. The shared `.bind` stays the default
 and is what `scripts/ezviz_signin.py` writes.
+
+`.gitignore` had to grow for it: it listed `.ezviz_token.json.bind` as an
+exact name, which a per-lock `.bind.<serial>` does not match — so the new
+file was committable, and it grants door access like every other file in
+this section. The patterns now cover the per-lock shape and the dot-less
+names `token_paths()` accepts.
+
+`tests/test_studios.py` drives both rooms through `POST
+/api/access/door/open` with the real `open_door()` rather than a stub of it,
+since the route-level tests beside it deliberately stub the unlock and so
+could not have caught any of this.
 
 **Outbound only, and that is what keeps the security model intact.** Nothing
 connects *to* the laptop: no port forward, no static IP, no LAN exposure,

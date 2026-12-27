@@ -446,7 +446,13 @@ def _fetch_bind_code(client, strategy: str = "phone") -> str:
             "the academy's phone once; open the door by hand for now",
             "get_terminals returned no usable terminal")
 
-    wanted = (os.environ.get("EZVIZ_TERMINAL") or "").strip()
+    # **The name filter applies to the ordinary pick, never to the fallback.**
+    # `EZVIZ_TERMINAL` names one terminal, so honouring it on a retry whose
+    # entire purpose is to name a *different* one returns the same bind --
+    # which is the no-op this retry was changed to stop being. A lock that
+    # refuses the named terminal is exactly the case the fallback exists for.
+    wanted = ((os.environ.get("EZVIZ_TERMINAL") or "").strip()
+              if strategy != "newest" else "")
     if wanted:
         hits = [t for t in valid if wanted.casefold() in t["name"].casefold()]
         if not hits:

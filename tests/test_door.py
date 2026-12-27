@@ -897,3 +897,39 @@ def test_the_two_locks_want_opposite_binds_and_both_open(monkeypatch, tmp_path):
     tried.clear()
     assert door.open_door("BK5433491", "Studio 2")["ok"] is True
     assert tried["BK5433491"] == [ours], "the per-lock bind must be reused"
+
+
+def test_the_fallback_ignores_a_named_terminal(monkeypatch):
+    """
+    EZVIZ_TERMINAL names one terminal. Honouring it on a retry that exists to
+    name a different one hands back the same bind, and the retry is a no-op
+    again -- which is the whole bug this fallback replaced. The academy's own
+    `.env` sets it, so the kiosk would still have failed on Studio 2.
+    """
+    monkeypatch.setenv("EZVIZ_TERMINAL", "iphone")
+    client = _Term("Hassio", "Marwan's iPhone", "SM-F971B")
+
+    # The ordinary pick still obeys it.
+    assert door._fetch_bind_code(client) == "s1u1"
+    # The fallback does not, or it could never vary anything.
+    assert door._fetch_bind_code(client, "newest") == "s0u0"
+
+
+def test_a_named_terminal_still_opens_the_lock_that_wants_it(monkeypatch, tmp_path):
+    """With EZVIZ_TERMINAL set, the refused lock must still reach the newest."""
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.setenv("EZVIZ_TERMINAL", "iphone")
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.setattr(door, "_client",
+                        lambda: _Term("Hassio", "Marwan's iPhone", "SM-F971B"))
+    tried = []
+
+    def _unlock(client, serial, bind_code):
+        tried.append(bind_code)
+        if bind_code != "s0u0":            # only the newest opens this one
+            raise door.DoorTrouble("refused", "deviceMeta 0x00018014")
+
+    monkeypatch.setattr(door, "_unlock", _unlock)
+
+    assert door.open_door("BK5433491", "Studio 2")["ok"] is True
+    assert tried == ["s1u1", "s0u0"], "named terminal, then the newest"
