@@ -3258,6 +3258,29 @@ secret but never the password. The account's **email** is baked, because the
 unlock payload names it; see the CI note in the Files section for both
 halves of that.
 
+**A session too old to renew now signs in again by itself, where the
+password is available.** `_client()` passes the account *beside* the cached
+token, and that one argument is the whole of it: pyezvizapi refreshes from
+the refresh token on a real 401, but when the refresh token is itself
+refused it re-raises unless the client was given an account to fall back
+to. That refusal is
+
+```
+Token expired, Login with username and password required:
+{"meta":{"code":403, ...}}
+```
+
+which is what the academy hit once its session had been dead three months —
+with the credentials sitting in `.env` the whole time, unused, because they
+were only read on the *other* branch (no token at all). Nothing here makes
+a network call, so the warm path is still two round trips.
+
+A packaged build has no `EZVIZ_PASSWORD` baked, deliberately, so there it
+passes None and behaves exactly as before — the security split is
+unchanged. And a fallback login can still want an SMS code, which no server
+can answer; that is reported as a sentence, and the remedy is the script
+below.
+
 **The first sign-in is not the app's job.** It can want an SMS code, and
 nothing here is attached to a console to type one into — so the app uses
 the session it caches and says so when there is none, and an interactive
@@ -3285,6 +3308,20 @@ files, `door._fetch_bind_code()` for the terminal, and `--open` through
 What it adds is the one thing `door._client()` deliberately cannot do:
 prompt for the SMS code. `tests/test_ezviz_signin.py` asserts the
 not-reimplementing, since that is the whole of why it exists.
+
+**The standalone is kept working rather than deleted**, in `ezviz/` — which
+is gitignored, so it is the academy's copy and not this repository's. Three
+bugs were fixed in it and they are worth naming, because two are the same
+ones the app had: it built its client from the token alone (so a dead
+session could not recover, as above); its `.env` path was
+`Path(__name__).resolve().parent.parent`, and `__name__` is the string
+`"__main__"` when a file is run as a script, so it resolved against the
+*current directory* and found the file only when launched from its own
+folder; and it knew one lock. It now takes `--lock 1|2|<serial>`, has a
+`--sign-in` that mints the session and the bind without unlocking, and
+defaults both files to beside `.env` rather than beside the cwd. It is
+still the thing the protocol was worked out against, which is why it is
+kept at all.
 
 **A packaged build does not read the file it writes** — `app_dir()` is the
 folder holding the executable, and in a source checkout it is the repo
