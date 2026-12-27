@@ -776,6 +776,34 @@ def test_the_repair_cannot_reach_a_serial_somebody_typed(repo, monkeypatch):
     assert repo.get("studios", two["id"])["lock_serial"] == "BK-CORRECTED"
 
 
+def _refused(body='{"meta":{"code":98324,"message":"manage failed!",'
+                  '"moreInfo":{"deviceMeta":{"code":"0x00018014"}}}}'):
+    """
+    The exception `pyezvizapi` really raises when a lock refuses.
+
+    It is `raise HTTPError from err` -- the library's own class, **with no
+    arguments, no message and no `response` attribute**. The response is on
+    the `requests.HTTPError` underneath, reachable only as `__cause__`;
+    pyezvizapi's own `_http_error_status()` reads it exactly that way.
+
+    Both tests below used to hang the response on the exception itself, a
+    shape the library never produces, so they passed while the kiosk went
+    on blaming the internet and the console printed
+
+        Door: Studio 2 did not open -- HTTPError:
+
+    with nothing after the colon. Built here once so neither can drift back.
+    """
+    class HTTPError(Exception):
+        """Bare, exactly as pyezvizapi raises its own HTTPError."""
+
+    inner = Exception()                       # stands in for requests.HTTPError
+    inner.response = type("R", (), {"status_code": 400, "text": body})()
+    exc = HTTPError()
+    exc.__cause__ = inner
+    return exc
+
+
 def test_the_kiosk_opens_both_rooms_though_they_want_different_binds(
         client, monkeypatch, tmp_path):
     """
@@ -797,15 +825,6 @@ def test_the_kiosk_opens_both_rooms_though_they_want_different_binds(
     monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
     monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
 
-    class Refused(Exception):
-        """What the library raises: carries the response, body and all."""
-        def __init__(self):
-            self.response = type("R", (), {
-                "status_code": 400,
-                "text": '{"meta":{"code":98324,"message":"manage failed!",'
-                        '"moreInfo":{"deviceMeta":{"code":"0x00018014"}}}}',
-            })()
-
     ours, phone = "s0u0", "s1u1"
     accepts = {"BK5433560": phone, "BK5433491": ours}
     tried = {}
@@ -825,7 +844,7 @@ def test_the_kiosk_opens_both_rooms_though_they_want_different_binds(
             bind = json_body["value"]["unLockInfo"]["bindCode"]
             tried.setdefault(serial, []).append(bind)
             if bind != accepts[serial]:
-                raise Refused()
+                raise _refused()
             return {"meta": {"code": 200}}
 
     monkeypatch.setattr(door, "_client", lambda: Fake())
@@ -873,9 +892,7 @@ def test_a_refusal_is_not_reported_as_the_internet(client, monkeypatch, tmp_path
                 return {"meta": {"code": 200}, "data": {"randomCode": "R1"}}
             raise self.boom
 
-    refused = Exception()
-    refused.response = type("R", (), {"status_code": 400,
-                                      "text": '{"meta":{"code":98324}}'})()
+    refused = _refused('{"meta":{"code":98324}}')
     monkeypatch.setattr(door, "_client", lambda: Fake(refused))
     r = client.post("/api/access/door/open", json={"studio_id": a.studio1}).json()
     assert r["ok"] is False
