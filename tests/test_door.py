@@ -854,3 +854,46 @@ def test_a_refusal_is_not_asked_twice_when_nothing_can_vary(monkeypatch):
 
     assert r["ok"] is False
     assert len(calls) == 1
+
+
+def test_the_two_locks_want_opposite_binds_and_both_open(monkeypatch, tmp_path):
+    """
+    The academy's own finding, and the reason there is no single bind rule.
+
+        BK5433560 (16 users): opens on the phone bind, REFUSES the newest
+        BK5433491 (1 user)  : REFUSES the phone bind, opens on the newest
+
+    Both were verified against the real locks. A shared bind cannot serve
+    them, so each remembers its own after the first unlock that needed it.
+    """
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+    # Newest first: ours, then the phone -- exactly the academy's ordering.
+    monkeypatch.setattr(door, "_client", lambda: _Term("Hassio", "SM-F971B"))
+    ours, phone = "s0u0", "s1u1"
+    accepts = {"BK5433560": phone, "BK5433491": ours}
+    tried = {}
+
+    def _unlock(client, serial, bind_code):
+        tried.setdefault(serial, []).append(bind_code)
+        if bind_code != accepts[serial]:
+            raise door.DoorTrouble("refused", "deviceMeta 0x00018014")
+
+    monkeypatch.setattr(door, "_unlock", _unlock)
+    # The shared bind is the phone, as _fetch_bind_code's default picks it.
+    pathlib.Path(door._bind_file()).write_text(phone)
+
+    assert door.open_door("BK5433560", "Studio 1")["ok"] is True
+    assert door.open_door("BK5433491", "Studio 2")["ok"] is True
+
+    assert tried["BK5433560"] == [phone], "the phone bind must work first time"
+    assert tried["BK5433491"] == [phone, ours], "refused, then the newest"
+    # Studio 2 remembers; Studio 1's shared bind is left exactly as it was.
+    assert pathlib.Path(door._bind_file("BK5433491")).read_text() == ours
+    assert pathlib.Path(door._bind_file()).read_text() == phone
+
+    # And the second unlock of each is warm: one attempt, the right bind.
+    tried.clear()
+    assert door.open_door("BK5433491", "Studio 2")["ok"] is True
+    assert tried["BK5433491"] == [ours], "the per-lock bind must be reused"
