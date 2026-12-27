@@ -76,7 +76,7 @@ def test_open_resolves_a_room_the_way_the_kiosk_does(repo, monkeypatch):
 
     sent = []
     monkeypatch.setattr(door, "_client", lambda: "client")
-    monkeypatch.setattr(door, "_load_bind", lambda: "bind")
+    monkeypatch.setattr(door, "_load_bind", lambda *a: "bind")
     monkeypatch.setattr(door, "_unlock", lambda c, s, b: sent.append(s))
     monkeypatch.setattr(mod.data, "connect", lambda: repo)
     monkeypatch.setattr(repo, "close", lambda: None)

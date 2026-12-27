@@ -18,6 +18,7 @@ EZVIZ's wire format anyway. It is the shape around it:
 """
 
 import time
+import pathlib
 import json
 import os
 import stat
@@ -240,7 +241,12 @@ def test_a_stale_bind_is_refetched_once(ez):
     sys.modules["pyezvizapi"].EzvizClient = one
     assert door.open_door()["ok"] is True
     assert client.unlock_attempts == 2
-    assert ez.bind.read_text() == "SIGNUID"
+    # **Cached against this lock, not over the shared file.** Two locks can
+    # want different terminals, so the shared bind is left alone and the
+    # other lock goes on using it -- the whole point of the per-lock file.
+    assert ez.bind.read_text() == "OLDBIND"
+    per_lock = pathlib.Path(str(ez.bind) + ".BK5433560")
+    assert per_lock.read_text() == "SIGNUID"
 
 
 def test_a_freshly_fetched_bind_is_not_retried(ez):
@@ -765,3 +771,86 @@ def test_a_packaged_build_with_no_password_still_builds_a_client(monkeypatch):
     door._client()
 
     assert built == {"account": None, "password": None}
+
+
+# --------------------------------------- the bind the lock will accept
+
+def _terminals(*names):
+    """Newest first in the list; `last` is what the rules sort on."""
+    return {"terminals": [
+        {"sign": f"s{i}", "userId": f"u{i}", "name": n,
+         "lastModifytime": f"2026-12-{20 - i:02d}"}
+        for i, n in enumerate(names)]}
+
+
+class _Term:
+    def __init__(self, *names):
+        self._t = _terminals(*names)
+        self._token = {"feature_code": "s0"}       # the first is our own
+    def get_terminals(self):
+        return self._t
+
+
+def test_the_phone_rule_skips_our_own_terminal_and_hassio(monkeypatch):
+    """The long-standing rule: a real phone, not the thing doing the asking."""
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+    client = _Term("Hassio", "hassio", "SM-F971B")
+    assert door._fetch_bind_code(client) == "s2u2"
+
+
+def test_the_newest_rule_takes_our_own_terminal_if_it_is_newest(monkeypatch):
+    """
+    The academy's second lock has one user, refused the phone bind with
+    deviceMeta 0x00018014, and opened on the newest terminal -- which was
+    this integration's own.
+    """
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+    client = _Term("Hassio", "hassio", "SM-F971B")
+    assert door._fetch_bind_code(client, "newest") == "s0u0"
+
+
+def test_a_refused_unlock_retries_with_a_different_terminal(monkeypatch):
+    """
+    The retry used to re-run the same rule over the same list, so it re-picked
+    the identical bind and could never succeed. It must vary the terminal.
+    """
+    tried = []
+
+    def _unlock(client, serial, bind_code):
+        tried.append(bind_code)
+        if len(tried) == 1:
+            raise door.DoorTrouble("refused", "deviceMeta 0x00018014")
+
+    monkeypatch.setattr(door, "_client", lambda: _Term("Hassio", "SM-F971B"))
+    monkeypatch.setattr(door, "_load_bind", lambda *a: "s1u1")   # the phone
+    monkeypatch.setattr(door, "_unlock", _unlock)
+    monkeypatch.setattr(door, "_save", lambda *a: None)
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+
+    r = door.open_door("BK5433491", "Studio 2")
+
+    assert r["ok"] is True
+    assert tried == ["s1u1", "s0u0"], "the retry must name a different terminal"
+
+
+def test_a_refusal_is_not_asked_twice_when_nothing_can_vary(monkeypatch):
+    """One terminal on the account: the fallback equals the bind, so stop."""
+    calls = []
+
+    def _unlock(client, serial, bind_code):
+        calls.append(bind_code)
+        raise door.DoorTrouble("refused", "deviceMeta 0x00018014")
+
+    monkeypatch.setattr(door, "_client", lambda: _Term("SM-F971B"))
+    monkeypatch.setattr(door, "_load_bind", lambda *a: "s0u0")
+    monkeypatch.setattr(door, "_unlock", _unlock)
+    monkeypatch.setattr(door, "_save", lambda *a: None)
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+
+    r = door.open_door("BK5433491", "Studio 2")
+
+    assert r["ok"] is False
+    assert len(calls) == 1

@@ -3074,8 +3074,41 @@ existed. Every response goes through it.
 
 **The lock is told the unlock came from a bound phone**, which is why a
 terminal has to be named at all. The most recently used real phone on the
-account is picked, skipping this integration's own terminal — a bind
-pointing at the thing doing the asking is not a phone the lock accepts.
+account is picked, skipping this integration's own terminal.
+
+**That skip is right for one lock and wrong for the other, and the academy's
+second lock is what proved it.** The reasoning used to be flat — "a bind
+pointing at the thing doing the asking is not a phone the lock accepts" —
+and it holds only while the lock's user list *has* that phone in it. The
+first lock has sixteen users and accepts the phone bind; the second was
+enrolled on its own, has one, and refused it with
+
+```
+{"meta":{"code":98324,"message":"manage failed!",
+ "moreInfo":{"deviceMeta":{"code":"0x00018014"}}}}
+```
+
+while opening on the newest terminal of all, which was this integration's
+own. `deviceMeta` is the tell: the cloud reached the lock and the *lock*
+refused, so the serial, the session and the route were never the problem.
+Both locks report the same model, the same firmware and the same
+`DoorLock`/`0` route, so the bind is the only thing left that differs.
+
+**So the retry varies the terminal, where it used to repeat itself.** On a
+rejection `open_door()` called `_fetch_bind_code(client)` a second time —
+the same rule over the same terminal list, which re-picks the identical
+bind. It could not succeed and only spent a round trip. It now asks for the
+`newest` terminal instead, and gives up when that is the bind it already
+tried, so a genuine refusal is still asked once.
+
+**And a bind that had to be varied is cached against that lock, not over
+the shared file.** One account, one session, one bind was right while there
+was one lock; two locks wanting different terminals means a single cached
+bind cannot serve both, and writing the one that opens Studio 2 would make
+Studio 1 fail on its next unlock. `_bind_file(serial)` is that per-lock
+file, `_load_bind(serial)` prefers it, and it is written only after the
+fallback has actually opened the door. The shared `.bind` stays the default
+and is what `scripts/ezviz_signin.py` writes.
 
 **Outbound only, and that is what keeps the security model intact.** Nothing
 connects *to* the laptop: no port forward, no static IP, no LAN exposure,

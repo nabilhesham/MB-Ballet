@@ -93,9 +93,20 @@ def library_installed() -> bool:
     return True
 
 
-def _bind_file() -> str:
-    """The one this app writes: beside the canonical session file."""
-    return config.ezviz_token_file() + ".bind"
+def _bind_file(serial: str = "") -> str:
+    """
+    The one this app writes: beside the canonical session file.
+
+    **With a serial, a file of that lock's own.** There is one account, one
+    session and one bind -- and that held while there was one lock. Two locks
+    can want different terminals (see `_fetch_bind_code`), so a single cached
+    bind cannot serve both: writing the terminal that opens one would make
+    the other fail on its next unlock. The shared file stays the default and
+    what the sign-in script writes; a per-lock file is only created when a
+    lock turns out to need a terminal the shared one does not name.
+    """
+    base = config.ezviz_token_file() + ".bind"
+    return f"{base}.{serial}" if serial else base
 
 
 def bind_paths() -> list[str]:
@@ -261,11 +272,13 @@ def bind_file_in_use() -> str:
     return ""
 
 
-def _load_bind() -> str | None:
+def _load_bind(serial: str = "") -> str | None:
     named = (os.environ.get("EZVIZ_BIND_CODE") or "").strip()
     if named:
         return named
-    for path in bind_paths():
+    # This lock's own bind first, where one was proven necessary.
+    paths = ([_bind_file(serial)] if serial else []) + bind_paths()
+    for path in paths:
         try:
             with open(path, encoding="utf-8") as fh:
                 found = fh.read().strip()
@@ -404,7 +417,7 @@ def _client():
     return client
 
 
-def _fetch_bind_code(client) -> str:
+def _fetch_bind_code(client, strategy: str = "phone") -> str:
     """
     The terminal bind (a phone's `sign` + `userId`), looked up and cached.
 
@@ -450,9 +463,18 @@ def _fetch_bind_code(client) -> str:
         # refuses a bind naming it exactly as it refuses one naming us. An
         # account carrying one is how the app came to pick a different
         # terminal from the script on the same account and be rejected.
-        others = [t for t in valid
-                  if not t["is_me"] and t["name"].casefold() != "hassio"]
-        chosen = max(others or valid, key=lambda t: t["last"])
+        if strategy == "newest":
+            # **The newest terminal of all, our own and `hassio` included.**
+            # The skip below is right for a lock whose user list holds that
+            # phone; a lock enrolled separately can have one user and refuse
+            # it, and then this is the bind that opens it. Proven against the
+            # academy's second lock, which refused the phone bind with
+            # deviceMeta 0x00018014 and opened on this one.
+            chosen = max(valid, key=lambda t: t["last"])
+        else:
+            others = [t for t in valid
+                      if not t["is_me"] and t["name"].casefold() != "hassio"]
+            chosen = max(others or valid, key=lambda t: t["last"])
     return chosen["sign"] + chosen["user_id"]
 
 
@@ -566,25 +588,30 @@ def open_door(serial: str = None, where: str = None) -> dict:
                     f"{exc.__class__.__name__}: {exc}")
 
     try:
-        bind_code = _load_bind()
-        fresh_bind = False
+        bind_code = _load_bind(serial)
         if not bind_code:
             bind_code = _fetch_bind_code(client)
             _save(_bind_file(), bind_code)
-            fresh_bind = True
 
         try:
             _unlock(client, serial, bind_code)
         except DoorTrouble:
-            # A rejection is usually a bind the lock no longer accepts -- the
-            # phone was re-registered, or the app was reinstalled. Look it up
-            # once more and retry; not when it was just fetched, or a genuine
-            # refusal would be asked twice for nothing.
-            if fresh_bind or os.environ.get("EZVIZ_BIND_CODE"):
+            # **Retry with a different terminal, not the same one again.**
+            # This used to call `_fetch_bind_code(client)` -- the same rule
+            # over the same terminal list, so it re-picked the identical bind
+            # and the retry could not possibly succeed; it only spent a round
+            # trip. A rejection is a bind this lock does not accept, so the
+            # thing to vary is which terminal it names.
+            if os.environ.get("EZVIZ_BIND_CODE"):
                 raise
-            bind_code = _fetch_bind_code(client)
-            _save(_bind_file(), bind_code)
-            _unlock(client, serial, bind_code)
+            fallback = _fetch_bind_code(client, "newest")
+            if fallback == bind_code:
+                raise                      # nothing left to vary
+            _unlock(client, serial, fallback)
+            # Cached against *this lock*, not over the shared file, so the
+            # other lock goes on using the terminal that works for it. Only
+            # reached once the unlock above has actually succeeded.
+            _save(_bind_file(serial), fallback)
 
         return done(True, f"{where} opened" if where else "Door opened")
     except DoorTrouble as exc:
