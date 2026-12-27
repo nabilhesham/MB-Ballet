@@ -3072,6 +3072,25 @@ screen, so the check-in confirmation is never behind it.
 does not raise and a refused unlock read as an open door until `_checked()`
 existed. Every response goes through it.
 
+**It can also arrive as HTTP 400 with the same body, and that one went to
+the catch-all.** `client._request_json()` raises before `_checked()` can
+read anything, so a lock refusing an unlock —
+
+```
+{"meta":{"code":98324,"message":"manage failed!",
+ "moreInfo":{"deviceMeta":{"code":"0x00018014"}}}}
+```
+
+— reached `open_door()`'s `except Exception` and the kiosk said **"Could
+not reach EZVIZ — check the internet"** about a device that had answered in
+30ms, sending reception to the router. It also meant the bind fallback,
+which catches `DoorTrouble`, never ran: Studio 1 opened and Studio 2 was
+reported as the internet, with every test passing, because the tests raised
+`DoorTrouble` directly rather than the HTTP error the library really
+raises. `_sent()` is the fix — any error carrying a response becomes a
+`DoorTrouble` with the body in `technical`, and one carrying no response is
+re-raised, so a real network failure still reads as the internet.
+
 **The lock is told the unlock came from a bound phone**, which is why a
 terminal has to be named at all. The most recently used real phone on the
 account is picked, skipping this integration's own terminal.

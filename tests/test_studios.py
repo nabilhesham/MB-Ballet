@@ -779,13 +779,15 @@ def test_the_repair_cannot_reach_a_serial_somebody_typed(repo, monkeypatch):
 def test_the_kiosk_opens_both_rooms_though_they_want_different_binds(
         client, monkeypatch, tmp_path):
     """
-    End to end through the route, with the real `open_door` rather than a
-    stub of it: the academy's two locks accept opposite terminals (see the
-    table in CLAUDE.md), so this is the case the fallback exists for and the
-    one the kiosk's two buttons actually hit.
+    End to end through the route with the real `open_door()`, `_unlock()`
+    and `_sent()` -- only the HTTP call itself is stood in for.
 
-        BK5433560 -- opens on the phone bind, refuses the newest
-        BK5433491 -- refuses the phone bind, opens on the newest
+    The academy's two locks accept opposite terminals (see the table in
+    CLAUDE.md), and a refusal arrives the way the real one does: **HTTP 400
+    with the reason in the body**, not a tidy exception of our own. An
+    earlier version of this test raised DoorTrouble directly, which is not
+    what happens -- so it passed while the kiosk went on saying "could not
+    reach EZVIZ" and the fallback never ran.
     """
     a = client.academy
     a.repo.update("studios", a.studio1, {"lock_serial": "BK5433560"})
@@ -795,6 +797,19 @@ def test_the_kiosk_opens_both_rooms_though_they_want_different_binds(
     monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
     monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
 
+    class Refused(Exception):
+        """What the library raises: carries the response, body and all."""
+        def __init__(self):
+            self.response = type("R", (), {
+                "status_code": 400,
+                "text": '{"meta":{"code":98324,"message":"manage failed!",'
+                        '"moreInfo":{"deviceMeta":{"code":"0x00018014"}}}}',
+            })()
+
+    ours, phone = "s0u0", "s1u1"
+    accepts = {"BK5433560": phone, "BK5433491": ours}
+    tried = {}
+
     class Fake:                      # newest first: ours, then the phone
         _token = {"feature_code": "s0"}
         def get_terminals(self):
@@ -803,19 +818,17 @@ def test_the_kiosk_opens_both_rooms_though_they_want_different_binds(
                  "lastModifytime": "2026-12-27"},
                 {"sign": "s1", "userId": "u1", "name": "SM-F971B",
                  "lastModifytime": "2026-11-24"}]}
-
-    ours, phone = "s0u0", "s1u1"
-    accepts = {"BK5433560": phone, "BK5433491": ours}
-    tried = {}
-
-    def _unlock(_client, serial, bind_code):
-        tried.setdefault(serial, []).append(bind_code)
-        if bind_code != accepts[serial]:
-            raise door.DoorTrouble("The lock did not open — open it by hand",
-                                   "deviceMeta 0x00018014")
+        def _request_json(self, method, path, json_body=None):
+            serial = path.split("/action/")[1].split("/")[0]
+            if "QueryRemoteUnlockRandomCode" in path:
+                return {"meta": {"code": 200}, "data": {"randomCode": "R1"}}
+            bind = json_body["value"]["unLockInfo"]["bindCode"]
+            tried.setdefault(serial, []).append(bind)
+            if bind != accepts[serial]:
+                raise Refused()
+            return {"meta": {"code": 200}}
 
     monkeypatch.setattr(door, "_client", lambda: Fake())
-    monkeypatch.setattr(door, "_unlock", _unlock)
 
     one = client.post("/api/access/door/open",
                       json={"studio_id": a.studio1}).json()
@@ -832,3 +845,45 @@ def test_the_kiosk_opens_both_rooms_though_they_want_different_binds(
     assert client.post("/api/access/door/open",
                        json={"studio_id": a.studio2}).json()["ok"] is True
     assert tried["BK5433491"] == [ours]
+
+
+def test_a_refusal_is_not_reported_as_the_internet(client, monkeypatch, tmp_path):
+    """
+    "Could not reach EZVIZ -- check the internet" is the catch-all, and a
+    lock that answered 400 in 30ms must never land in it: it sent the
+    receptionist to the router over a lock that was talking perfectly. A
+    genuine network failure carries no response and still reads that way.
+    """
+    a = client.academy
+    a.repo.update("studios", a.studio1, {"lock_serial": "BK5433560"})
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+
+    class Fake:
+        _token = {"feature_code": "s0"}
+        def __init__(self, boom):
+            self.boom = boom
+        def get_terminals(self):
+            return {"terminals": [{"sign": "s1", "userId": "u1",
+                                   "name": "SM-F971B",
+                                   "lastModifytime": "2026-11-24"}]}
+        def _request_json(self, method, path, json_body=None):
+            if "QueryRemoteUnlockRandomCode" in path:
+                return {"meta": {"code": 200}, "data": {"randomCode": "R1"}}
+            raise self.boom
+
+    refused = Exception()
+    refused.response = type("R", (), {"status_code": 400,
+                                      "text": '{"meta":{"code":98324}}'})()
+    monkeypatch.setattr(door, "_client", lambda: Fake(refused))
+    r = client.post("/api/access/door/open", json={"studio_id": a.studio1}).json()
+    assert r["ok"] is False
+    assert "internet" not in r["detail"], r["detail"]
+    assert "98324" in r["technical"], r["technical"]
+
+    monkeypatch.setattr(door, "_client",
+                        lambda: Fake(OSError("connection reset")))
+    r = client.post("/api/access/door/open", json={"studio_id": a.studio1}).json()
+    assert r["ok"] is False
+    assert "internet" in r["detail"], r["detail"]
