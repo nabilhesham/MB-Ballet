@@ -473,6 +473,12 @@ scripts/          Run by hand, never imported by the app -- see the rule
                    it works on whichever backend is configured -- which is
                    why it is a script and not a db.migrate() step. See the
                    bookings bullet in the data model.
+  ezviz_signin.py  Signs in to EZVIZ once and leaves the session and the
+                   phone bind where the app reads them. --open 1 proves a
+                   room's lock afterwards, resolved through
+                   access.door_target() so it opens what the kiosk's own
+                   button would. Imports config, door and access rather
+                   than reimplementing any of them -- see the door section.
   class_visitors.py  Reports which clients are on a class's roster only as
                    cross-class visitors. A report and not a migration --
                    see the note under it.
@@ -3253,10 +3259,39 @@ unlock payload names it; see the CI note in the Files section for both
 halves of that.
 
 **The first sign-in is not the app's job.** It can want an SMS code, and
-nothing here is attached to a console to type one into — so
-`unlock_dl05_fast.py`, the standalone script this was ported from, is where
-an interactive login belongs. The app uses the session it caches, and says
-so when there is none.
+nothing here is attached to a console to type one into — so the app uses
+the session it caches and says so when there is none, and an interactive
+login lives in a script.
+
+**That script is `scripts/ezviz_signin.py`, and it imports the app rather
+than reimplementing it.** `unlock_dl05_fast.py` — the standalone this was
+ported from, and still what the protocol was worked out against — is a
+second implementation of three things the app also has, and the two drifted
+every way they could. It reads `.env` through python-dotenv while the app
+reads it through `config.load_env()`, so a quoted value meant two different
+things (the `EZVIZ_TERMINAL='"iphone"'` evening, under Configuration). It
+resolves its token against the *current directory* while the app looks
+beside `academy.db`, so the session landed wherever somebody was standing —
+which `config.launch_dir()` exists to paper over. And it carried its own
+copy of the terminal rule, which is how one account had the script picking
+the phone and the app picking a Home Assistant terminal.
+
+Every one of those is a way for the script to open the door and the app not
+to, on the same account and the same laptop, and all three have been
+reported. So the new one owns none of it: `config.load_env()` for the
+settings, `config.ezviz_token_file()` and `door.bind_paths()[0]` for the
+files, `door._fetch_bind_code()` for the terminal, and `--open` through
+`access.door_target()` so proving a lock here proves the kiosk's button.
+What it adds is the one thing `door._client()` deliberately cannot do:
+prompt for the SMS code. `tests/test_ezviz_signin.py` asserts the
+not-reimplementing, since that is the whole of why it exists.
+
+**A packaged build does not read the file it writes** — `app_dir()` is the
+folder holding the executable, and in a source checkout it is the repo
+root, so the two are different folders on a machine that has both. The
+script's last line names the two files to copy across, because arriving at
+"no session is saved on this computer" with the file in plain sight is the
+commonest way into this whole section.
 
 **"No session" is two states with two different fixes, and saying only one
 of them sent the academy after the wrong thing.** A freshly installed build
