@@ -247,14 +247,85 @@ class MongoRepo(MongoAccess, MongoSessions, MongoBookings, MongoClasses,
 
     @staticmethod
     def _translate(exc):
-        """Driver failures become the backend-neutral ones in repo/errors.py."""
-        from pymongo.errors import (BulkWriteError, DuplicateKeyError,
-                                    ServerSelectionTimeoutError)
+        """Driver failures become the backend-neutral ones in repo/errors.py.
+
+        The unreachable case goes through `outage()` below rather than
+        testing the driver's classes a second time here -- two answers to
+        "is the database down" is the shape this project keeps getting
+        caught by, and these two would disagree the first time one of them
+        learned about a class the other had not.
+        """
+        from pymongo.errors import BulkWriteError, DuplicateKeyError
         if isinstance(exc, (DuplicateKeyError, BulkWriteError)):
             return DuplicateKey(str(exc))
-        if isinstance(exc, ServerSelectionTimeoutError):
-            return Unavailable(
-                "the MongoDB server could not be reached. If the URI is the "
-                "mongodb+srv:// form, this network may be filtering the DNS "
-                "SRV lookup it needs — see .env.example for the direct form.")
+        advice = outage(exc)
+        if advice:
+            return Unavailable(advice)
         return exc
+
+
+# ------------------------------------------------------------------ outage
+
+
+def outage(exc) -> str | None:
+    """
+    What to do about a database that cannot be reached, or None.
+
+    **The single answer to "is this an outage, and whose problem is it".**
+    Three callers ask it and they used to hold two different answers between
+    them: `server.py`'s startup handler had its own chain of string tests,
+    and `_translate()` above recognised one driver class. So a failure that
+    startup explained in a sentence arrived mid-shift as an eighty-line
+    `ServerDescription` dump, and a reception laptop whose Atlas DNS went
+    down during the day got a bare 500 on every admin screen -- the exact
+    wall the startup handler exists to replace, one hour later.
+
+    The three causes are kept apart because **they need different actions
+    from different people**: a certificate is a fault in the build, a name
+    that will not resolve is this network filtering SRV lookups, and no
+    answer at all is either the internet or an Atlas access list that is
+    per-network. One message for all three would be no better than the dump.
+
+    Returns the advice, which is the half a person acts on; the caller pairs
+    it with `PLAIN` for the half reception reads. None means this is not an
+    outage -- a bug, which keeps its traceback.
+    """
+    if isinstance(exc, Unavailable):
+        return str(exc)
+    try:
+        from pymongo.errors import ConfigurationError, ConnectionFailure
+    except Exception:                                     # noqa: BLE001
+        return None            # no driver installed, so no driver failure
+    text = str(exc)
+    dns = ("does not exist" in text or "NXDOMAIN" in text or "SRV" in text
+           or "resolution lifetime expired" in text)
+    # **A failed SRV lookup is a ConfigurationError, not a ConnectionFailure**
+    # -- checked against the driver rather than assumed, because that is the
+    # failure the academy actually had and narrowing to the connection family
+    # alone would have missed precisely it. `mongodb+srv://` resolves the
+    # host list before any socket is opened, so pymongo files it as
+    # configuration; the rest of the family (ServerSelectionTimeoutError,
+    # AutoReconnect, NetworkTimeout) are all ConnectionFailure.
+    #
+    # A ConfigurationError that is *not* about DNS is a malformed URI, which
+    # is a settings bug and keeps its traceback. An OperationFailure (not
+    # authorised, bad query) is deliberately absent for the same reason --
+    # the database answered, so nothing here is unreachable.
+    if not isinstance(exc, ConnectionFailure) and not (
+            isinstance(exc, ConfigurationError) and dns):
+        return None
+    if "CERTIFICATE_VERIFY" in text or "SSLCertVerificationError" in text:
+        return ("The security certificate could not be checked. This build "
+                "is missing its certificate bundle -- it is a fault in the "
+                "build, not in this computer or the network. Build again "
+                "from a checkout whose requirements.txt includes certifi.")
+    if dns:
+        return ("The database's address could not be looked up. Some "
+                "networks block the kind of lookup a mongodb+srv:// address "
+                "needs. Use the direct mongodb://host1,host2,host3/ form "
+                "instead -- see .env.example.")
+    return ("No answer from the database. Either this computer has no "
+            "internet, or its current IP address is not on the Atlas access "
+            "list -- that list is per-network, so a machine that works in "
+            "one place stops working in another. Check the internet first, "
+            "then Atlas -> Network Access.")

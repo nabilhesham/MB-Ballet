@@ -82,7 +82,15 @@ def test_a_certificate_failure_blames_the_build_not_the_laptop(unreachable,
                                                               capsys):
     """It is a fault in the build -- a missing CA bundle -- and saying so is
     what stops somebody rebuilding the network instead."""
-    unreachable(RuntimeError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate "
+    # **The real classes, not a RuntimeError standing in for them.** The
+    # cause is read off the driver's own exception type now (repo.outage),
+    # so a test raising a shape pymongo never produces would pass while the
+    # academy's laptop got the generic sentence -- which is exactly how a
+    # door bug in this repo survived two rounds of green tests.
+    ServerSelectionTimeoutError = pytest.importorskip(
+        "pymongo.errors").ServerSelectionTimeoutError
+    unreachable(ServerSelectionTimeoutError(
+        "[SSL: CERTIFICATE_VERIFY_FAILED] certificate "
                              "verify failed: unable to get local issuer"))
     with pytest.raises(RuntimeError):
         server._connect_or_explain()
@@ -94,7 +102,16 @@ def test_a_certificate_failure_blames_the_build_not_the_laptop(unreachable,
 def test_a_lookup_failure_names_the_direct_uri_form(unreachable, capsys):
     """Some networks filter the DNS SRV lookup a mongodb+srv:// URI needs;
     the direct host form is the answer and is in .env.example."""
-    unreachable(RuntimeError("The DNS query name does not exist: "
+    # **The real classes, not a RuntimeError standing in for them.** The
+    # cause is read off the driver's own exception type now (repo.outage),
+    # so a test raising a shape pymongo never produces would pass while the
+    # academy's laptop got the generic sentence -- which is exactly how a
+    # door bug in this repo survived two rounds of green tests.
+    # A failed SRV lookup is a ConfigurationError -- pymongo resolves the
+    # host list before opening a socket, so it is not in the connection
+    # family at all. That is the failure the academy had.
+    ConfigurationError = pytest.importorskip("pymongo.errors").ConfigurationError
+    unreachable(ConfigurationError("The DNS query name does not exist: "
                              "_mongodb._tcp.cluster0.example.mongodb.net."))
     with pytest.raises(RuntimeError):
         server._connect_or_explain()
