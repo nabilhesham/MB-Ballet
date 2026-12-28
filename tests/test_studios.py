@@ -145,6 +145,36 @@ def test_two_of_its_own_sessions_cannot_both_move_into_one_room(academy):
     assert len(out["skipped"]) == 1, out
 
 
+def test_an_omitted_room_keeps_the_class_where_it_is_not_the_default(client):
+    """
+    **The bug the relabelling exposed, guarded so it cannot come back.**
+    A PUT that omits `studio_id` used to resolve to the academy's default
+    room rather than the class's own -- and since the room cascades, every
+    upcoming session followed it there. That was invisible while the
+    default happened to be the room the class was already in, which it was
+    for every class until the rooms were relabelled and the default moved.
+
+    This puts the class in the room that is *not* the default, so the two
+    can never coincide and hide it again.
+    """
+    a = client.academy
+    home = access.default_studio(a.repo)
+    other = next(r["id"] for r in a.repo.find("studios") if r["id"] != home)
+    a.repo.update("classes", a.ballet, {"studio_id": other})
+    a.repo.update_where("sessions", {"class_id": a.ballet}, {"studio_id": other})
+
+    body = _class_body(a.repo, a.ballet)
+    body.pop("studio_id", None)
+    r = client.put(f"/api/classes/{a.ballet}", json=body)
+
+    assert r.status_code == 200, r.text
+    assert a.repo.get("classes", a.ballet)["studio_id"] == other, \
+        "an omitted room moved the class to the default"
+    assert r.json()["moved_sessions"] == 0
+    assert all(sn["studio_id"] == other
+               for sn in a.repo.find("sessions", {"class_id": a.ballet}))
+
+
 def test_leaving_the_room_unset_moves_nothing(client):
     """A class with no room does not drag its sessions out of theirs."""
     a = client.academy
@@ -509,7 +539,9 @@ def test_the_already_checked_in_refusal_names_its_session(academy):
 def test_a_class_created_with_no_room_lands_in_the_first_one(client):
     a = client.academy
     cid = client.post("/api/classes", json={"name": "Jazz"}).json()["id"]
-    assert a.repo.get("classes", cid)["studio_id"] == a.studio1
+    # The default room, whichever it is -- see access.DEFAULT_STUDIOS for
+    # why the first room created is the one called Studio 2.
+    assert a.repo.get("classes", cid)["studio_id"] == access.default_studio(a.repo)
 
 
 def test_a_class_edit_that_omits_the_room_does_not_clear_it(client):
@@ -540,7 +572,10 @@ def test_a_session_of_a_roomless_class_still_gets_a_room(client):
         "class_id": a.ballet, "starts_at": db.now() + 40 * 86400,
         "duration_hours": 1.0}).json()["id"]
 
-    assert a.repo.get("sessions", sid)["studio_id"] == a.studio1
+    # The default room, whichever it is -- not Studio 1 by name. The academy
+    # relabelled its rooms and the default went with the room, so a test
+    # naming one asserts the label instead of the rule.
+    assert a.repo.get("sessions", sid)["studio_id"] == access.default_studio(a.repo)
 
 
 def test_a_term_of_a_roomless_class_still_gets_a_room(client):
@@ -554,7 +589,11 @@ def test_a_term_of_a_roomless_class_still_gets_a_room(client):
     assert r.status_code == 200 and r.json()["created"] >= 1
     made = a.repo.find("sessions", {"class_id": a.ballet,
                                     "starts_at": {"gt": db.now() + 59 * 86400}})
-    assert made and all(s["studio_id"] == a.studio1 for s in made)
+    # The default room, whichever it is -- not Studio 1 by name. The academy
+    # relabelled its rooms and the default went with the room, so a test
+    # naming one asserts the label instead of the rule.
+    home = access.default_studio(a.repo)
+    assert made and all(s["studio_id"] == home for s in made)
 
 
 def test_the_default_skips_an_archived_room(academy):
@@ -581,7 +620,10 @@ def test_every_class_and_session_already_in_the_database_gets_a_room(academy):
 
     assert out["placed"] > 0
     home = access.default_studio(repo)
-    assert home == academy.studio1
+    # Studio 2 since the relabelling: the default is the first *active*
+    # room, and the room created first is the one with the original lock,
+    # which the academy now calls Studio 2. See access.DEFAULT_STUDIOS.
+    assert home == academy.studio2
     assert not repo.find("classes", {"studio_id": None})
     assert not repo.find("sessions", {"studio_id": None})
     assert all(c["studio_id"] == home for c in repo.find("classes"))
@@ -591,6 +633,12 @@ def test_both_locks_are_wired_from_env_by_room_name(repo, monkeypatch):
     """
     One serial per room, in room order. `.env` is where a new reception
     laptop is set up, so both locks go there and each lands on its room.
+
+    **Paired by position in DEFAULT_STUDIOS, not by the number in the key.**
+    The academy relabelled its rooms without moving either lock, so the
+    first room created is Studio 2 and `EZVIZ_LOCK_SERIAL` -- the original
+    lock -- is the one it gets. Reading the `_2` as "Studio 2" would wire
+    each room to the other's door.
     """
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
@@ -599,33 +647,40 @@ def test_both_locks_are_wired_from_env_by_room_name(repo, monkeypatch):
     out = access.ensure_studios(repo)
 
     assert out["wired"] == 2
-    one, two = repo.find("studios", sort=[("id", 1)])
-    assert (one["name"], one["lock_serial"]) == ("Studio 1", "BK5433560")
-    assert (two["name"], two["lock_serial"]) == ("Studio 2", "BK5433491")
-    assert access.door_target(repo, studio_id=one["id"])["serial"] == "BK5433560"
-    assert access.door_target(repo, studio_id=two["id"])["serial"] == "BK5433491"
+    first, second = repo.find("studios", sort=[("id", 1)])
+    assert (first["name"], first["lock_serial"]) == ("Studio 2", "BK5433560")
+    assert (second["name"], second["lock_serial"]) == ("Studio 1", "BK5433491")
+    assert access.door_target(repo, studio_id=first["id"])["serial"] == "BK5433560"
+    assert access.door_target(repo, studio_id=second["id"])["serial"] == "BK5433491"
+    # The room everything falls into is the one with the original lock,
+    # which is the room that was called Studio 1 before the relabelling.
+    assert repo.get("studios", access.default_studio(repo))["name"] == "Studio 2"
 
 
 def test_a_serial_added_to_env_later_reaches_a_room_that_already_exists(repo, monkeypatch):
     """
     **The case this runs on every start for.** The academy starts the new
-    version, gets two rooms with Studio 2 blank, and only then puts the new
-    lock in `.env`. Wiring at creation only would never reach it, and the
-    screen would be the sole way in -- which is not what "add it to .env"
-    means to anyone doing it.
+    version, gets two rooms with the second one blank, and only then puts
+    the new lock in `.env`. Wiring at creation only would never reach it,
+    and the screen would be the sole way in -- which is not what "add it to
+    .env" means to anyone doing it.
+
+    The blank one is the room named Studio 1, because `EZVIZ_LOCK_SERIAL_2`
+    seeds the *second* room in DEFAULT_STUDIOS and the academy relabelled
+    its rooms -- see that tuple.
     """
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
     monkeypatch.delenv("EZVIZ_LOCK_SERIAL_2", raising=False)
     repo.delete_where("studios", {})
     access.ensure_studios(repo)
-    assert repo.find_one("studios", {"name": "Studio 2"})["lock_serial"] is None
+    assert repo.find_one("studios", {"name": "Studio 1"})["lock_serial"] is None
 
     # ... the serial is added to .env and the app restarted.
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
     out = access.ensure_studios(repo)
 
     assert out["created"] == 0 and out["wired"] == 1
-    assert repo.find_one("studios", {"name": "Studio 2"})["lock_serial"] == "BK5433491"
+    assert repo.find_one("studios", {"name": "Studio 1"})["lock_serial"] == "BK5433491"
 
 
 def test_env_never_overwrites_a_lock_set_on_the_screen(repo, monkeypatch):
@@ -662,10 +717,11 @@ def test_a_renamed_room_opts_out_of_the_env_seed(repo, monkeypatch):
 
 def test_the_first_room_is_given_the_lock_env_already_names(repo, monkeypatch):
     """
-    Studio 1 is the room the academy's existing door is on, so it gets
+    The first room created is the one the academy's existing door is on --
+    named Studio 2 since the relabelling, see DEFAULT_STUDIOS -- so it gets
     that serial outright rather than reaching the same lock through the
-    `.env` fallback. Studio 2 is left empty: two rooms both falling back
-    would put the new room's button on the old room's door.
+    `.env` fallback. The other is left empty: two rooms both falling back
+    would put one room's button on the other room's door.
     """
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
     monkeypatch.delenv("EZVIZ_LOCK_SERIAL_2", raising=False)
@@ -673,14 +729,14 @@ def test_the_first_room_is_given_the_lock_env_already_names(repo, monkeypatch):
 
     access.ensure_studios(repo)
 
-    one, two = repo.find("studios", sort=[("id", 1)])
-    assert one["name"] == "Studio 1" and one["lock_serial"] == "BK5433560"
-    assert two["name"] == "Studio 2" and two["lock_serial"] is None
-    # And because Studio 1 now holds one, Studio 2's blank is "no lock"
-    # rather than the .env fallback -- it must not open Studio 1's door.
+    first, second = repo.find("studios", sort=[("id", 1)])
+    assert first["name"] == "Studio 2" and first["lock_serial"] == "BK5433560"
+    assert second["name"] == "Studio 1" and second["lock_serial"] is None
+    # And because the first now holds one, the other's blank is "no lock"
+    # rather than the .env fallback -- it must not open the first's door.
     any_own = access.any_room_has_a_lock(repo)
-    assert access.door_source(one["lock_serial"], any_own) == "studio"
-    assert access.door_source(two["lock_serial"], any_own) == "none"
+    assert access.door_source(first["lock_serial"], any_own) == "studio"
+    assert access.door_source(second["lock_serial"], any_own) == "none"
 
 
 def test_with_no_lock_configured_at_all_neither_room_gets_one(repo, monkeypatch):
@@ -749,27 +805,29 @@ def test_a_good_serial_still_saves_and_is_upper_cased(client):
 
 def test_a_room_already_holding_junk_is_repaired_on_the_next_start(repo, monkeypatch):
     """
-    The academy's Studio 2 is in this state right now: the bad serial was
-    written into the row before the screen refused one. _wire_locks() never
+    The academy's newer lock was in this state: the bad serial was written
+    into the row before the screen refused one. _wire_locks() never
     overwrites, so without this the room would point at nothing for ever.
     """
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
     repo.delete_where("studios", {})
     access.ensure_studios(repo)
-    two = repo.find_one("studios", {"name": "Studio 2"})
-    repo.update("studios", two["id"],
-                {"lock_serial": "BK5433491   # STUDIO 2 -- THE NEW LOCK"})
+    # The room holding the newer lock -- named Studio 1 since the
+    # relabelling, and seeded from EZVIZ_LOCK_SERIAL_2.
+    room = repo.find_one("studios", {"name": "Studio 1"})
+    repo.update("studios", room["id"],
+                {"lock_serial": "BK5433491   # THE NEW LOCK"})
 
     assert access.ensure_studios(repo)["wired"] == 1
-    assert repo.get("studios", two["id"])["lock_serial"] == "BK5433491"
+    assert repo.get("studios", room["id"])["lock_serial"] == "BK5433491"
 
 
 def test_the_repair_cannot_reach_a_serial_somebody_typed(repo, monkeypatch):
     monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
     repo.delete_where("studios", {})
     access.ensure_studios(repo)
-    two = repo.find_one("studios", {"name": "Studio 2"})
+    two = repo.find_one("studios", {"name": "Studio 1"})   # EZVIZ_LOCK_SERIAL_2's room
     repo.update("studios", two["id"], {"lock_serial": "BK-CORRECTED"})
 
     assert access.ensure_studios(repo)["wired"] == 0

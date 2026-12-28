@@ -401,6 +401,8 @@ def _book_forward(repo, client_id, sub_id, student, grid, remaining):
 # ---------------------------------------------------------------- the cards
 def seed_cards(repo, make_pngs=True):
     """One card per client per class they hold a plan in."""
+    # One read for the whole run rather than one per card.
+    rooms = {r["id"]: r["name"] for r in repo.find("studios")}
     with repo.begin():
         import tokens
         n = 0
@@ -427,7 +429,8 @@ def seed_cards(repo, make_pngs=True):
                 png = cards.build_card(plan["client_id"], client["name_en"], token,
                                        plan["sessions_total"], plan["expires_on"],
                                        class_name=klass["name"],
-                                       colour=klass["colour"])
+                                       colour=klass["colour"],
+                                       studio=rooms.get(klass.get("studio_id")))
                 images.store(repo, images.CARD, plan["client_id"], png,
                              "image/png", variant=cards.class_slug(klass["name"]))
             n += 1
@@ -488,6 +491,13 @@ def main():
         seed_instructors(repo, payrolls, rosters, warn)
         class_of, sessions_of = seed_classes_and_sessions(repo, rosters, warn)
         seed_clients(repo, rosters, class_of, sessions_of, warn)
+        # Rooms before cards, because the card prints the one its class is
+        # in. The app does this on every start anyway and it is idempotent;
+        # doing it here is what stops a freshly seeded database minting a
+        # whole term of cards with the studio blank, which only reissuing
+        # every one of them would fix. The sheets say nothing about rooms,
+        # so every class lands in the default and is moved on the screen.
+        access.ensure_studios(repo)
         seed_cards(repo, make_pngs)
 
         counts = {t: repo.count(t)

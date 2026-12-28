@@ -39,16 +39,30 @@ class ClassIn(BaseModel):
 
 
 # ---------------------------------------------------------------- helpers
-def _room(repo, studio_id):
+def _room(repo, studio_id, keep=None):
     """
-    The room to write: the one chosen, or the academy's first active room.
+    The room to write: the one chosen, else `keep`, else the academy's
+    first active room.
 
     Never NULL where a row can carry one. A class in no room hands its
     sessions no room either, and a session in no room clashes with nothing
     -- which is the double booking slot_conflict() exists to prevent. See
     access.default_studio().
+
+    **`keep` is what an edit passes, and leaving it out was a real bug the
+    relabelling exposed.** An omitted room on a PUT used to fall straight
+    to the default, which is not "do not clear it" -- it is "move this
+    class to the default room", and because the cascade below follows the
+    class, every upcoming session went with it. It was invisible for as
+    long as the default happened to be the room the class was already in;
+    the moment the academy relabelled its rooms and the default moved, a
+    save from any caller that omits the field silently emptied a class out
+    of its own room. A create has nothing to keep, so it still takes the
+    default.
     """
-    return studio_id if studio_id is not None else access.default_studio(repo)
+    if studio_id is not None:
+        return studio_id
+    return keep if keep is not None else access.default_studio(repo)
 
 
 # ---------------------------------------------------------------- routes
@@ -85,10 +99,14 @@ def update_class(clid: int, body: ClassIn):
     repo = data.connect()
     try:
         # Resolved before the block, so the cascade below and the row it
-        # writes are given the same room. A save that left this out would
-        # otherwise *clear* the class's room, which is the one state
-        # slot_conflict() cannot reason about.
-        studio_id = _room(repo, body.studio_id)
+        # writes are given the same room. A save that left this out keeps
+        # the room the class is already in -- clearing it would leave the
+        # one state slot_conflict() cannot reason about, and defaulting it
+        # would move the class and its sessions somewhere nobody asked for.
+        current = repo.get("classes", clid)
+        if not current:
+            raise HTTPException(404, "no such class")
+        studio_id = _room(repo, body.studio_id, keep=current["studio_id"])
         # The class and its cascade are one change: a run that set the
         # default and then failed to apply it would leave the sessions
         # disagreeing with the class they belong to.

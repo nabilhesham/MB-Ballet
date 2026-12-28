@@ -81,8 +81,10 @@ def test_open_resolves_a_room_the_way_the_kiosk_does(repo, monkeypatch):
     monkeypatch.setattr(mod.data, "connect", lambda: repo)
     monkeypatch.setattr(repo, "close", lambda: None)
 
-    for asked, serial in (("1", "BK5433560"), ("Studio 2", "BK5433491"),
-                          ("studio 1", "BK5433560"), ("BK5433491", "BK5433491")):
+    # Studio 1 is the room with the newer lock since the relabelling, and
+    # Studio 2 the one with the original -- see access.DEFAULT_STUDIOS.
+    for asked, serial in (("1", "BK5433491"), ("Studio 2", "BK5433560"),
+                          ("studio 1", "BK5433491"), ("BK5433560", "BK5433560")):
         assert "Opened" in mod._unlock(asked), asked
         assert sent[-1] == serial, asked
 
@@ -115,7 +117,10 @@ def test_a_failed_unlock_shows_the_technical_half(repo, monkeypatch):
     monkeypatch.setattr(door, "_client",
                         lambda: (_ for _ in ()).throw(RuntimeError("Token expired")))
 
-    out = mod._unlock("1")
+    # Studio 2, because only EZVIZ_LOCK_SERIAL is set here and that is the
+    # room it seeds -- asking for the room with no lock would be refused by
+    # name before anything reached the cloud, which is a different failure.
+    out = mod._unlock("2")
 
     assert "Did not open" in out
     assert "Token expired" in out

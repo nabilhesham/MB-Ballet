@@ -78,14 +78,41 @@ the same job: it covers the one case the header cannot, a page a browser
 cached *before* the header existed, which it will go on serving for days
 without asking. A URL it has never seen cannot come out of that cache.
 
-**Visual language.** The palette comes straight from the academy logo — the
-purple `#87438E` of the dancer and the pink `#EAAECA` of the panel behind her.
-The admin is light: paper background, purple accent, serif headings
-(`--serif`) against a sans body and mono for numbers and identifiers. Staff
-look at it all day in a bright room. The reception kiosk overrides the same
-token names back to dark in its own `<style>` block, because it is read at a
-glance from a distance. Never hardcode a colour in JS — use the CSS variables;
-that is what makes the two themes share one set of views.
+**Visual language.** The palette comes straight from the academy logo, which
+is black line art — `--brand` is `#141414` and the greys around it are
+**neutral**. They used to carry a purple tint, taken from a logo that was
+purple `#87438E` and pink `#EAAECA`; against a black mark that tint reads as
+a colour cast rather than as a palette, which is why the whole ramp moved and
+not just the accent. The admin is light: paper background, black accent, serif
+headings (`--serif`) against a sans body and mono for numbers and identifiers.
+Staff look at it all day in a bright room.
+
+**The status colours are deliberately not part of this.** `--ok`, `--bad`,
+`--warn` and `--info` stay green, red, amber and blue, and so do the
+per-class colours on the calendar, the roster dots and the card's accent.
+Those are how reception reads state and tells one class from another at a
+glance; they are data and signal, not branding, and a monochrome kiosk would
+make a refused scan and a welcome differ only by their wording.
+
+The reception kiosk overrides the same token names back to dark in its own
+`<style>` block, because it is read at a glance from a distance — and
+**there `--brand` goes light (`#E6E6E8`), not black.** The admin's accent is
+the logo's own colour; on a dark screen that would be invisible. Same rule
+the purple followed, which was lightened rather than copied across.
+
+Never hardcode a colour in JS — use the CSS variables; that is what makes the
+two themes share one set of views. The three places that did (a class-colour
+fallback in `ClassForm` and two in `ClientDetail`) are the exception the rule
+keeps catching: they are defaults for a *class's* colour, not theme, and they
+had to be found and moved by hand when the brand changed.
+
+**There are five logo assets, not one**, and all five are transparent PNGs:
+`static/logo.png` is the full lockup (the card's masthead and the kiosk's
+idle screen), and `logo-mark.png`, `apple-touch-icon.png`, `favicon.png` and
+`favicon.ico` are the MB glyph alone, cropped off the top of the same
+artwork — a wordmark shrunk to 64px is a grey smudge. Replacing the logo
+means regenerating all five; `tests/test_card_art.py` holds that the one the
+card uses still has an alpha channel.
 
 **Responsive.** Sidebar becomes an off-canvas drawer under 900px (`body.nav-open`,
 `.topbar`, `.scrim`), tables scroll horizontally inside `.dt-scroll`, secondary
@@ -467,6 +494,11 @@ scripts/          Run by hand, never imported by the app -- see the rule
                    migrate_to_mongo.py is what moves it to Mongo.
   migrate_to_mongo.py  Copies an existing academy.db into MongoDB,
                    preserving every integer id. --dry-run counts first.
+  rename_studios.py  Renames the rooms to match the academy's
+                   relabelling, keyed on the lock each one holds so a
+                   second run changes nothing. Counts by default;
+                   --write applies. See the studios bullet in the data
+                   model.
   backfill_checkin_source.py  Fills in bookings.checked_in_by on rows
                    written before that column existed, from the scan log.
                    Counts by default; --write applies. Goes through repo, so
@@ -1179,9 +1211,13 @@ system and everything else follows from it:
   rows already written that way: it cannot reach a serial somebody typed,
   because that one is a serial.
 
-  **`.env` seeds it, one key per room: `EZVIZ_LOCK_SERIAL` is Studio 1's
-  and `EZVIZ_LOCK_SERIAL_2` is Studio 2's.** `access._wire_locks()` copies
-  them onto the matching room **by name**, on every start, and that is a
+  **`.env` seeds it, one key per room: `EZVIZ_LOCK_SERIAL` is the first
+  room in `DEFAULT_STUDIOS` and `EZVIZ_LOCK_SERIAL_2` the second.** Since
+  the relabelling below that means the first key is **Studio 2's** — the
+  original lock, on the room that was called Studio 1 — and reading the
+  `_2` as "Studio 2" hands each room the other's door.
+  `access._wire_locks()` copies them onto the matching room **by name**,
+  on every start, and that is a
   seed rather than a second home for the setting: it fills a room whose
   lock is blank and never overwrites one that has a serial, so the Studios
   screen always wins. A key that kept reasserting itself would be the
@@ -1204,8 +1240,23 @@ system and everything else follows from it:
   device id, not a credential — see the CI note in Files), so a binary
   carries both rooms' locks.
 
-  **Studio 1 is the default for everything**, through
-  `access.default_studio()`: the first *active* room. Four writes ask it —
+  **The academy relabelled its rooms, and nothing physical moved.** The
+  room with the original lock is called **Studio 2** now, and the room
+  bought with the second lock is **Studio 1**. The locks stayed on their
+  own doors, every class stayed in the room it is taught in, and the room
+  everything defaults into is the same room it always was — it just has a
+  different number on it. So the change is two renamed rows and nothing
+  else: `scripts/rename_studios.py` for a database that predates it, and
+  `access.DEFAULT_STUDIOS` ordered `("Studio 2", "Studio 1")` so a fresh
+  install lands the same way with **no change to `.env`** (the first key
+  still seeds the first room created, which still holds the original
+  lock). Reordering that tuple to read "naturally" would silently move the
+  default into the other room and swap both locks. Both screens that list
+  rooms sort by name, so the order is never what anybody sees.
+
+  **Studio 2 is the default for everything**, through
+  `access.default_studio()`: the first *active* room — which is the lower
+  id, which since the relabelling carries the higher number. Four writes ask it —
   creating a class, creating a session, repeating a term, and
   `ensure_studios()` placing the rows of a database written before studios
   existed — and they ask one function rather than each taking "the first
@@ -1219,6 +1270,17 @@ system and everything else follows from it:
   reason: it used to write NULL straight through, so a save from any caller
   that omitted the room quietly un-placed the class and its next session
   with it.
+
+  **It keeps the class's own room, and defaulting it instead was a real bug
+  the relabelling exposed.** The fix for the NULL above resolved an omitted
+  room through `_room()` to `default_studio()` — which is not "do not clear
+  it", it is "move this class to the default room", and because the room
+  cascades, every upcoming session went with it. That was invisible for as
+  long as the default happened to be the room the class was already in,
+  which it was for every class until the default moved. `_room()` now takes
+  a `keep`, which an edit passes and a create has nothing to pass;
+  `tests/test_studios.py` puts the class in the room that is *not* the
+  default so the two can never coincide and hide it again.
 
   **A room is archived, not deleted, while anything names it**, and the
   last active one cannot be archived at all: every class and session needs
@@ -3695,22 +3757,43 @@ abbreviated rather than written out because the card sets it beside the
 session count at the same size, and `11 September 2026` only fits by shrinking
 until the two columns stop matching.
 
-The member number and the two figures under the QR (session count, end date)
-are deliberately set large: reception types the number in when the scanner
-and camera are both unavailable, and the other two are what a client asks
-about while standing at the desk.
+The member number and the three figures under the QR (session count, end
+date, studio) are deliberately set large: reception types the number in when
+the scanner and camera are both unavailable, and the other three are what a
+client asks about while standing at the desk.
 
-**The session count is drawn as a number plus a smaller word**, not as one
-auto-fitted `"12 SESSIONS"` string. Fitted, it was the only value on the card
-that shrank — and it shrank by a different amount on every machine, since the
-serif is DejaVu on a developer's Linux box and Georgia on the reception
-laptop. The figure a client actually asks about came out visibly smaller than
-the date beside it. Splitting them lets the number keep its size whatever the
-font, with the word taking the strain instead. The footer's two columns are
-unequal for the same reason: a count is three characters and a spelled date
-is eleven, so the rule between them sits at 36% rather than halfway, which
-leaves the date enough room to stay at its full size on a wider font instead
-of shrinking back out of step.
+**The studio is the third of them, and it is the class's room, not a
+session's.** A card is a snapshot of a plan, and the sessions behind one can
+sit in different rooms — a makeup class moved for an evening. The class is
+the answer to "where do I go for this", which is the question somebody reads
+a card to answer, and on a card that now names two studios it is not
+guessable. `access.issue_card()` carries it (`studio_name`), because the card
+cannot read it for itself; that is one extra read by primary key, on a button
+press rather than a page anybody waits through. A room keeps its own name
+minus the word the label already carries, so "Studio 2" under STUDIO prints
+as `2` — a room renamed to something else prints in full, because then the
+label is the only thing saying what kind of thing it is.
+
+**The three columns are unequal, and each value is centred in its own.**
+A spelled date is eleven characters and a count is at most three, so equal
+thirds would leave the date shrinking to fit between two half-empty columns
+— and shrinking by a different amount per machine, since the serif is DejaVu
+on a developer's Linux box and Georgia on the reception laptop. The width
+goes where the content is (`cards.FOOTER_WIDTHS`, 20/56/24), measured against
+the widest value each column can actually hold with about a tenth spare for a
+wider font. `tests/test_card_art.py` asserts that, taking the date from
+`_card_date` itself rather than guessing a string: the first version of that
+test measured a spelled-out month the card never prints, and passed while the
+real widest date overflowed by 6px.
+
+**The word after the number is gone, and that is what made three fit.** The
+count used to be drawn as `12` plus a smaller `SESSIONS` beside it — which
+the label directly above already says. Two columns had room for the
+repetition; three do not. Dropping it keeps the figure at full size, which
+was the whole point of splitting it off a fitted `"12 SESSIONS"` string in
+the first place: fitted, it was the only value on the card that shrank, and
+the figure a client actually asks about came out visibly smaller than the
+date beside it.
 
 **The card carries its own fonts** (`static/fonts/`, committed, bundled into
 the packaged builds by `academy.spec`'s existing `datas` entry). Each role
@@ -3735,15 +3818,34 @@ belonging together.
 
 **The logo must stay a transparent PNG.** `build_card()` composites it with
 its own alpha so the card's paper shows through, and the kiosk's idle screen
-shows the same file. `static/logo.png` shipped as opaque RGB, so what the
-card actually printed was a white rectangle on off-white paper, edged top and
-bottom by the thin black scan lines in the original file. The background was
-knocked out on the asset by flood-filling the *colourless* pixels inward from
-the border — every part of the artwork is saturated (the purple spreads 75
-points across its channels), everything that is not is a pure neutral, and
-the flood is what spares the white "MB Ballet Academy" lettering inside the
-purple panel, which a blanket knockout would have punched through to the
-paper. Replace the logo only with a PNG that already has alpha.
+shows the same file. `static/logo.png` once shipped as opaque RGB, so what
+the card actually printed was a white rectangle on off-white paper, edged top
+and bottom by the thin black scan lines in the original file. Replace the
+logo only with a PNG that already has alpha —
+`tests/test_card_art.py::test_the_logo_is_a_transparent_png` is what makes
+that a failure here rather than a discovery on a printed card.
+
+**The knockout method changed with the logo, and the old one would have
+ruined this one.** The purple artwork was keyed out by flood-filling the
+*colourless* pixels inward from the border: every part of that art was
+saturated, so the flood spared the white lettering inside the purple panel,
+which a blanket knockout would have punched through to the paper. The new
+mark is black line art — it has **no** saturated pixel anywhere, so that
+rule would have erased all of it. It is keyed on brightness instead
+(`alpha = 255 - luma`), globally rather than flooded from the border,
+because this artwork has no white *part*: the counters of the M and the B
+are background, and a flood that spared them would leave faint white boxes
+on the card's paper. Anti-aliased edges survive, since partial ink becomes
+partial alpha.
+
+**And the logo is now fitted rather than resized to fixed numbers.** It used
+to be forced to 175x178 with a comment saying a logo of a very different
+shape would be stretched — and the next one was: the new lockup is 1.64 wide
+to 1 tall where the old was square, which that resize would have squashed to
+56% of its width. `cards.LOGO_MAX_W/LOGO_MAX_H` is a box it is fitted inside,
+holding the height the rest of the card's vertical rhythm is built on and
+letting the width follow the art, so the next replacement is a file swap and
+not a layout job.
 
 Cards are rows, not files — `build_card()` returns the PNG's bytes and
 `images.store()` keeps them under the class slug, which is what lets two

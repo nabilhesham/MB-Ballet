@@ -1869,10 +1869,23 @@ def issue_card(repo, client_id: int, class_id: int) -> dict:
             "kind": "card", "issued_at": db.now()})
 
         state = plan_state(repo, sub["id"])
+        # The room the card prints. The class's own, not a session's: a card
+        # is a snapshot of a plan, and the sessions behind it can sit in
+        # different rooms (a makeup class moved for one evening). The class
+        # is the answer to "where do I go for this", which is the question
+        # somebody reads a card to answer.
+        #
+        # One more read by primary key, on a button press rather than on a
+        # page anybody waits through -- the desk renewal is the nearest
+        # thing to a hot path that issues a card, and it is already several
+        # writes deep.
+        room = (repo.get("studios", klass["studio_id"])
+                if klass.get("studio_id") else None)
         return {"ok": True, "token": token,
                 "revoked": old["token"] if old else None,
                 "client_name": client["name_en"],
                 "class_name": klass["name"], "class_colour": klass["colour"],
+                "studio_name": room["name"] if room else None,
                 "sessions_total": state["sessions_total"],
                 "expires_on": state["expires_on"]}
 
@@ -2716,14 +2729,37 @@ def _sold_by_size(repo, product_id: int) -> dict:
 # The rooms a new install starts with. Named rather than numbered because
 # that is what reception calls them, and both are editable from the Studios
 # screen afterwards.
-DEFAULT_STUDIOS = ("Studio 1", "Studio 2")
+# The rooms a database with none is given, **in creation order** -- which
+# decides their ids, and therefore which one `default_studio()` answers
+# with and which serial `_wire_locks()` gives each (`EZVIZ_LOCK_SERIAL`
+# seeds the first, `EZVIZ_LOCK_SERIAL_2` the second).
+#
+# **Studio 2 is first, and it is not a typo.** The academy relabelled its
+# rooms: the room that was Studio 1 -- the one with the original lock, and
+# the one everything defaults into -- is now called Studio 2, and the room
+# bought with the second lock is Studio 1. The physical rooms and their
+# locks did not move; only the names on the doors did.
+#
+# Putting the names in this order is what makes a fresh install land in the
+# same arrangement without `.env` changing: the first key still seeds the
+# first room created, which still holds the original lock, and the default
+# is still that same room. Reordering this tuple to read "naturally" would
+# silently move the default into the other room and hand each room the
+# other's lock. Both screens that list rooms sort by name, so this order is
+# never what anybody sees.
+DEFAULT_STUDIOS = ("Studio 2", "Studio 1")
 
 
 def _wire_locks(repo, studios) -> int:
     """
     Give a room with no lock the serial `.env` names for it, by room name:
-    `EZVIZ_LOCK_SERIAL` to Studio 1, `EZVIZ_LOCK_SERIAL_2` to Studio 2.
-    Returns how many were wired.
+    `EZVIZ_LOCK_SERIAL` to the first room in DEFAULT_STUDIOS and
+    `EZVIZ_LOCK_SERIAL_2` to the second. Returns how many were wired.
+
+    **Paired by position in that tuple, not by the number in the key.** The
+    academy's rooms were relabelled and their locks were not moved, so the
+    first key is Studio 2's lock now -- see DEFAULT_STUDIOS. Reading the
+    `_2` as "Studio 2" would hand each room the other's door.
 
     **Why `.env` seeds this when the lock lives on the room.** The academy's
     existing door is configured there and nowhere else, so without this the
@@ -2768,7 +2804,8 @@ def _wire_locks(repo, studios) -> int:
 def default_studio(repo):
     """
     The room anything unplaced belongs in: **the first active studio**,
-    which on the academy's own database is Studio 1.
+    which on the academy's own database is Studio 2 -- see DEFAULT_STUDIOS
+    for why the lower id carries the higher number.
 
     One function because four writes need the same answer — creating a
     class, creating a session, repeating a term, and `ensure_studios()`

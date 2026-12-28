@@ -13,7 +13,7 @@ export default function ClassForm({ existing, instructors = [], studios = [], on
   const [description, setDescription] = useState(existing?.description || '');
   const [duration, setDuration] = useState(existing?.duration_hours ?? 1.5);
   const [level, setLevel] = useState(existing?.level || '');
-  const [colour, setColour] = useState(existing?.colour || '#87438E');
+  const [colour, setColour] = useState(existing?.colour || '#141414');
   const [instructorId, setInstructorId] = useState(
     existing?.instructor_id != null ? String(existing.instructor_id) : '',
   );
