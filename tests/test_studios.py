@@ -904,3 +904,46 @@ def test_a_refusal_is_not_reported_as_the_internet(client, monkeypatch, tmp_path
     r = client.post("/api/access/door/open", json={"studio_id": a.studio1}).json()
     assert r["ok"] is False
     assert "internet" in r["detail"], r["detail"]
+
+
+def test_the_kiosk_opens_a_lock_only_the_library_call_opens(
+        client, monkeypatch, tmp_path):
+    """
+    `BK5433491` through the real route: both of our own binds refused with the
+    academy's own 98324 body, and the library's own `remote_unlock()` -- the
+    one call that was run against that lock and accepted -- opens it.
+    """
+    a = client.academy
+    a.repo.update("studios", a.studio2, {"lock_serial": "BK5433491"})
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+
+    opened = []
+
+    class Fake:
+        _token = {"feature_code": "s0"}
+
+        def get_terminals(self):
+            return {"terminals": [
+                {"sign": "s0", "userId": "u0", "name": "Hassio",
+                 "lastModifytime": "2026-12-28"},
+                {"sign": "s1", "userId": "u1", "name": "SM-F971B",
+                 "lastModifytime": "2026-11-24"}]}
+
+        def _request_json(self, method, path, json_body=None):
+            if "QueryRemoteUnlockRandomCode" in path:
+                return {"meta": {"code": 200}, "data": {"randomCode": "R1"}}
+            raise _refused()
+
+        def remote_unlock(self, serial, user_id, lock_no, **kw):
+            opened.append(serial)
+            return True
+
+    monkeypatch.setattr(door, "_client", lambda: Fake())
+
+    r = client.post("/api/access/door/open",
+                    json={"studio_id": a.studio2}).json()
+    assert r["ok"] is True, r
+    assert r["studio"] == "Studio 2"
+    assert opened == ["BK5433491"]
