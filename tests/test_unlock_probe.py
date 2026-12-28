@@ -184,3 +184,116 @@ def test_a_bare_number_is_a_name_not_an_id(conn, label, wanted):
         assert access.studio_by_label(repo, label)["name"] == wanted
     finally:
         repo.close()
+
+
+def test_a_serial_never_opens_the_database(monkeypatch):
+    """
+    **Given a serial, this script must not need the business record at all.**
+    The academy's rooms live on Atlas, so the lookup that turns "1" into a
+    serial is over the internet -- the one thing a door fault tends to take
+    with it. A serial is already the answer, so asking anyway would make a
+    door tool fail for a reason that has nothing to do with the door.
+    """
+    mod = _script()
+
+    def boom(*_a, **_k):
+        raise AssertionError("the database was opened for a serial")
+
+    monkeypatch.setattr("repo.connect", boom)
+    assert mod.resolve("BK5433491") == ("BK5433491", "")
+
+
+def test_an_unreachable_database_falls_back_to_env(monkeypatch, capsys):
+    """
+    The first real run of this died on `ServerSelectionTimeoutError` with the
+    lock sitting there unopened. `.env` names the same two locks, so an
+    outage reads the room from there and says it did -- rather than
+    refusing, which is a door tool declining to work on the day it is for.
+    """
+    import pymongo.errors
+    import repo as data
+
+    mod = _script()
+
+    class _Down:
+        def find(self, *_a, **_k):
+            raise pymongo.errors.ServerSelectionTimeoutError("no dns")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(config, "backend", lambda: config.MONGO)
+    monkeypatch.setattr(data, "connect", lambda *_a, **_k: _Down())
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK5433560")
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK5433491")
+
+    assert mod.resolve("1") == ("BK5433491", "Studio 1")
+    assert "cannot be reached" in capsys.readouterr().out
+
+
+def test_the_env_fallback_pairs_the_keys_the_way_the_app_does(monkeypatch):
+    """
+    **`EZVIZ_LOCK_SERIAL_2` is Studio 1's**, because the rooms were
+    relabelled and the locks were not moved. Paired by position in
+    `access.DEFAULT_STUDIOS`, so reading the `_2` as "Studio 2" here would
+    hand this probe the other room's door -- on the one script somebody
+    runs when a door will not open.
+    """
+    mod = _script()
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL", "BK-FIRST-KEY")
+    monkeypatch.setenv("EZVIZ_LOCK_SERIAL_2", "BK-SECOND-KEY")
+
+    assert mod.from_env("Studio 2") == ("BK-FIRST-KEY", "Studio 2")
+    assert mod.from_env("Studio 1") == ("BK-SECOND-KEY", "Studio 1")
+    assert mod.from_env("1") == ("BK-SECOND-KEY", "Studio 1")
+
+
+def test_a_genuine_fault_still_raises(monkeypatch):
+    """
+    Only an outage falls back. A bug in the lookup must keep its traceback,
+    which is the same line `repo.outage()` draws at the HTTP boundary.
+    """
+    import repo as data
+
+    mod = _script()
+
+    class _Broken:
+        def find(self, *_a, **_k):
+            raise TypeError("a real bug")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(data, "connect", lambda *_a, **_k: _Broken())
+    with pytest.raises(TypeError):
+        mod.resolve("1")
+
+
+def test_list_alone_answers_without_a_lock(monkeypatch, tmp_path, capsys):
+    """
+    The account's terminals need neither a room nor a database, and that is
+    the half of the answer somebody can still get when the lookup is the
+    thing failing. `--list` insisting on `--lock` sent the first run
+    straight back into it.
+    """
+    mod = _script()
+    lock = _Lock(cloud_takes_everything=True)
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.setattr(door, "_client", lambda: lock)
+    monkeypatch.setattr("repo.connect", lambda *_a, **_k: pytest.fail(
+        "--list reached the database"))
+    monkeypatch.setattr(sys, "argv", ["probe", "--list"])
+
+    assert mod.main() == 0
+    out = capsys.readouterr().out
+    assert "Terminals on the account (3)" in out
+    assert lock.sent == []
+
+
+def test_neither_lock_nor_list_is_an_argument_error(monkeypatch):
+    """A bare run says what to pass, rather than probing a lock nobody named."""
+    mod = _script()
+    monkeypatch.setattr(sys, "argv", ["probe"])
+    with pytest.raises(SystemExit) as caught:
+        mod.main()
+    assert caught.value.code == 2

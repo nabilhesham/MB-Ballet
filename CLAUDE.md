@@ -518,7 +518,15 @@ scripts/          Run by hand, never imported by the app -- see the rule
                    actually moved, because a 200 from the cloud is not an
                    open door and nothing else in the app can tell the two
                    apart. A yes writes that lock's own bind file; an
-                   acceptance alone writes nothing. See the door section.
+                   acceptance alone writes nothing. **A serial is taken as
+                   given and never looked up**, and a room whose database
+                   cannot be reached falls back to `.env` -- a door fault
+                   and a network fault arrive together, and the academy's
+                   rooms are on Atlas, so the first run of this died on
+                   `ServerSelectionTimeoutError` with the lock sitting
+                   there unopened. `--list` alone prints the account's
+                   terminals, which needs no room and no database at all.
+                   See the door section.
   class_visitors.py  Reports which clients are on a class's roster only as
                    cross-class visitors. A report and not a migration --
                    see the note under it.
@@ -3342,6 +3350,10 @@ have been tried.** `open_door()` asks for the rule's pick and then the
 newest; an account has more than two, and a lock enrolled on its own with a
 single user refusing every bind but that user's is the ordinary explanation
 for `0x00018014`. `scripts/ezviz_unlock_probe.py` is what walks the rest —
+and it is deliberately usable with the business record unreachable, since
+that is the state a door fault tends to arrive in: a serial passed to
+`--lock` opens no database, and a room falls back to `.env`'s own pairing
+rather than refusing —
 every terminal on the account, with and without `type`, on the declared
 route, one at a time, **asking after each acceptance whether the lock
 actually moved**, because that is the only authority there is. A yes writes
