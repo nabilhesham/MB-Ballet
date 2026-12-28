@@ -3139,25 +3139,40 @@ five things do:
 | `lockNo` | explicit (`LOCK_NO`) | absent — the schema defaults it to 1 |
 | `streamToken` | `""` | absent |
 
-`userName` is the one to suspect first: `get_latest_terminal_bind()` returns
-the bind **and** that terminal's name together, so the library's two always
-describe the same terminal, while `_unlock()` pairs whichever bind it holds
-with an email address that is not a terminal at all. Which field the lock
-actually cares about is **not known**, and finding out one at a time is what
-the previous two rounds were — so the rung is the call that is known to
-work, not a theory about why.
+**`userName` was the field to suspect and it is not the field.** Run
+against the real lock with `_unlock()`'s own body and `userName` set to the
+bind's terminal name instead of the email address, `BK5433491` refused it
+with the identical `98324` / `0x00018014` — so the pairing
+`get_latest_terminal_bind()` does, which is the difference that looked most
+load-bearing, changes nothing here. It is recorded as disproved rather than
+dropped, because it is the first thing anybody will reach for again.
+
+**What the lock actually refuses is `type`.** The shapes that open it are
+the ones that send no `type` at all; `_unlock()` and the first shape both
+send `unLinkIPC`, which is the enum the probe derived from the lock's own
+`resourceInfos` and which `BK5433560` accepts. Two locks of the same model
+and firmware, one of which wants the field and one of which refuses it —
+which is the same shape as the bind disagreement above, and the reason the
+ladder remembers per lock rather than looking for one rule.
+
+**A refusal naming the schema is the device validating, not the lock
+declining**, and telling the two apart is what `deviceMeta` is for. Sending
+`lockNo: 0` came back as `$.unLockInfo.lockNo: must have a minimum value of
+1` with the whole JSON schema in the body and **no** `deviceMeta` — a
+malformed request, nothing to do with this lock. `LOCK_NO = 1` is that
+minimum, read off that answer.
 
 **The library's call has three shapes, because its first one got a
 *different* refusal rather than an open door.** `BK5433491` answers our own
 payload with `98324` / `0x00018014` and the library's with `code 3` /
 `0x00000003`, which is the device rejecting something else about the body —
 so the two fields left to vary are tried in the same press: whether `type`
-is sent at all (`_unlock()` sends `unLinkIPC`, the library's own default
-body has no `type`), and the route (`DoorLock`/`0` from the lock's own
+is sent at all, and the route (`DoorLock`/`0` from the lock's own
 `resourceInfos` against the library's default `Video`/`1`). Establishing
-those one at a time has already cost three rounds of "still does not open";
+those one at a time had already cost three rounds of "still does not open".
 `_LIBRARY_SHAPES` is the list, each rung is named in the failure, and the
-lock warms to whichever opened it rather than to the first.
+lock warms to whichever opened it rather than to the first — **which is
+what opened Studio 2**, on one press, with the first shape refused.
 
 It is last so the two-call fast path still opens Studio 1 in two round
 trips, and **the rung that worked is remembered per lock**
