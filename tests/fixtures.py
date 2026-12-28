@@ -186,9 +186,16 @@ def build_academy(repo) -> SimpleNamespace:
         # Two rooms, because one is the case that hides every per-room bug:
         # with a single studio, a conflict check that forgot the room would
         # pass every test in the suite.
-        a.studio1, a.studio2 = repo.insert_many("studios", [
-            {"name": "Studio 1", "active": 1},
-            {"name": "Studio 2", "active": 1}])
+        #
+        # Created in the order access.DEFAULT_STUDIOS uses, which is Studio
+        # 2 first -- the academy relabelled its rooms without moving either
+        # lock, so the lower id carries the higher number. The fixture
+        # mirrors that rather than reading the tuple, keeping it buildable
+        # with plain SQL; a room is still reached here by what it is called.
+        two, one = repo.insert_many("studios", [
+            {"name": "Studio 2", "active": 1},
+            {"name": "Studio 1", "active": 1}])
+        a.studio1, a.studio2 = one, two
 
         # -------------------------------------------------- classes
         # The two classes live in different rooms, which is what lets the

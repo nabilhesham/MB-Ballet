@@ -330,11 +330,11 @@ export default function ClientDetail() {
       {plans.length ? plans.map(p => {
         const card = cardFor(p.class_id);
         return (
-          <div key={p.id} className="box" style={{ borderLeft: `3px solid ${p.class_colour || '#87438E'}`, marginBottom: 14 }}>
+          <div key={p.id} className="box" style={{ borderLeft: `3px solid ${p.class_colour || '#141414'}`, marginBottom: 14 }}>
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <div>
                 <div style={{ fontSize: 16, fontWeight: 600 }}>
-                  <span className="dot" style={{ background: p.class_colour || '#87438E' }} />
+                  <span className="dot" style={{ background: p.class_colour || '#141414' }} />
                   {p.class_name || 'No class'}{' '}
                   <PaidPill paidOn={p.paid_on} />{' '}
                   {p.frozen ? <Pill kind="info">frozen</Pill> : null}

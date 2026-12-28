@@ -41,10 +41,10 @@ FRAME = 26
 ROW_W = CARD_W - MARGIN * 2
 
 PAPER = "#FCFAFD"
-INK = "#1B1220"
+INK = "#121212"
 MUTE = "#8B8090"
 RULE = "#E7DEEA"
-ACCENT = "#87438E"          # the purple of the logo
+ACCENT = "#141414"          # the black of the logo
 
 # Where the card's own assets live. A packaged build unpacks them into a
 # temporary folder, the same place server.py reads its static files from —
@@ -54,7 +54,19 @@ _BASE = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file
 STATIC = os.path.join(_BASE, "static")
 
 LOGO = os.path.join(STATIC, "logo.png")
-LOGO_W, LOGO_H = 175, 178     # as drawn on the card; ~15 mm printed at 300 dpi
+# The box the logo is **fitted inside**, not the size it is forced to.
+# It used to be one fixed pair of numbers, with a comment saying a logo of a
+# very different shape would be stretched -- and the next logo was: the new
+# lockup is 1.64 wide to 1 tall where the old one was square, so the fixed
+# resize would have squashed it to 56% of its width. The height is what the
+# rest of the card's vertical rhythm is built on, so that is held and the
+# width follows the art.
+LOGO_MAX_W, LOGO_MAX_H = 300, 178
+
+# The three footer columns, as fractions of the row between the gutters:
+# sessions, valid until, studio. Module level so the fit can be asserted
+# against the widest value each can actually hold -- see tests/test_card_art.
+FOOTER_WIDTHS = (0.20, 0.56, 0.24)
 
 # ---------------------------------------------------------------- fonts
 #
@@ -123,6 +135,14 @@ def _draw_tracked(draw, xy, text, font, fill, track):
     for c in text:
         draw.text((x, y), c, font=font, fill=fill)
         x += draw.textlength(c, font=font) + track
+
+
+def _centre_tracked(draw, x0, width, y, text, font, fill, track):
+    """Letter-spaced text, centred in a column rather than set against its
+    left edge. The three footer figures are different lengths, so left-set
+    they read as three ragged starts; centred they read as a row."""
+    w = _tracked_width(draw, text, font, track)
+    _draw_tracked(draw, (x0 + (width - w) / 2, y), text, font, fill, track)
 
 
 def _fit(draw, text, width, role="serif_b", start=56, minimum=22):
@@ -221,7 +241,7 @@ def class_slug(class_name: str = None) -> str:
 
 def build_card(client_id: int, name: str, token: str, sessions_total: int,
                expires_on: str, class_name: str = None,
-               colour: str = None) -> bytes:
+               colour: str = None, studio: str = None) -> bytes:
     """
     Draw the card and hand back the PNG bytes.
 
@@ -251,12 +271,12 @@ def build_card(client_id: int, name: str, token: str, sessions_total: int,
     # --- the academy logo, in place of a typeset masthead ---------------
     if os.path.exists(LOGO):
         logo = Image.open(LOGO).convert("RGBA")
-        # A chosen size in pixels rather than a fraction of the card, because
-        # this is a size somebody looked at and settled on. It is within a
-        # percent of the source art's own proportions, so nothing is visibly
-        # stretched; a logo file of a very different shape would be, and
-        # would want these two numbers revisited rather than the resize.
-        logo = logo.resize((LOGO_W, LOGO_H), Image.LANCZOS)
+        # Fitted to the box, keeping the art's own proportions, so replacing
+        # the logo with one of another shape is a file swap and not a layout
+        # job. Whichever side binds, the other comes out smaller.
+        scale = min(LOGO_MAX_W / logo.width, LOGO_MAX_H / logo.height)
+        logo = logo.resize((max(1, round(logo.width * scale)),
+                            max(1, round(logo.height * scale))), Image.LANCZOS)
         # Composite rather than paste, so the logo's transparent background
         # picks up the card's paper instead of a white block. That needs the
         # asset itself to carry an alpha channel: static/logo.png did not
@@ -320,57 +340,69 @@ def build_card(client_id: int, name: str, token: str, sessions_total: int,
     y += 24
 
     label = _font("serif", 12)
-    # The two columns are deliberately unequal. A count is three characters
-    # at most and a spelled date is eleven, so splitting the row down the
-    # middle left the date to shrink to fit while the left half sat half
-    # empty — and by a different amount per font, which is the thing this
-    # row keeps getting caught by. The rule goes where the content is.
-    mid = MARGIN + (CARD_W - MARGIN * 2) * 0.36
-    col_w = CARD_W - MARGIN - (mid + 14)
 
-    _draw_tracked(d, (MARGIN, y), "SESSIONS", label, MUTE, 2.2)
-    _draw_tracked(d, (mid + 14, y), "VALID UNTIL", label, MUTE, 2.2)
-    y += 22
-
-    # Both values are set at one size, and the count is drawn as a number
-    # with a smaller word after it rather than as one auto-fitted string.
+    # **Three figures across the bottom, each centred in its own column.**
+    # It was two (SESSIONS, VALID UNTIL) set hard left against an unequal
+    # rule; the room a class is in is the third thing a client asks at the
+    # desk, and on a card that now names two studios it is not guessable.
     #
-    # It used to be "12 SESSIONS" fitted to the column, which made it the
-    # only value on the card that shrank — and it shrank by a different
-    # amount on every machine, because the serif is DejaVu here and Georgia
-    # on the reception laptop. The figure a client actually asks about came
-    # out visibly smaller than the date beside it and the row read as broken.
-    # Splitting the two means the number keeps its size whatever the font,
-    # and the word takes the strain instead.
+    # The columns are unequal on purpose, the same reasoning the old pair
+    # used: a spelled date is eleven characters and a count is at most
+    # three, so equal thirds would leave the date shrinking to fit beside
+    # two half-empty columns -- and shrinking by a different amount per
+    # font, since the serif is DejaVu here and Georgia on the reception
+    # laptop. The width goes where the content is.
     VAL = 34
     VAL_TRACK = 1.5           # see the member number: same treatment, gentler
     big = _font("serif_b", VAL)
-    word_size = 17
-    word = _font("serif_b", word_size)
 
-    # The total bought, not what's left: a remaining count goes stale the
-    # moment they check in, and this PNG is a print snapshot nothing
-    # regenerates on its own — reissuing is the only way to refresh it.
-    num = str(sessions_total)
-    # Letter-spaced, the way the member number above is set. Same treatment,
-    # not the same font or colour: these are the card's figures and reading
-    # as one family of numbers is what stops the footer looking bolted on.
-    _draw_tracked(d, (MARGIN, y), num, big, INK, VAL_TRACK)
-    # Roughly baseline-aligned with the number: the two fonts differ in size,
-    # so the smaller one starts lower by the difference between them.
-    d.text((MARGIN + _tracked_width(d, num, big, VAL_TRACK) + 11, y + VAL - word_size),
-           "SESSION" if sessions_total == 1 else "SESSIONS", font=word, fill=MUTE)
+    # **The word after the number is gone, and that is what makes three fit.**
+    # The count used to be drawn as "12" plus a smaller "SESSIONS" beside
+    # it -- which the label directly above already says. Two columns had the
+    # room for the repetition; three do not, and dropping it keeps the
+    # figure at full size, which was the whole point of splitting it off a
+    # fitted "12 SESSIONS" string in the first place.
+    GUTTER = 14
+    # sessions, valid until, studio. Measured against the widest value each
+    # can actually hold -- "100", the longest date _card_date produces, and
+    # a room number -- with about a tenth spare for a font wider than the
+    # one here (Georgia on the reception laptop, DejaVu in the repo).
+    widths = FOOTER_WIDTHS
+    inner = ROW_W - GUTTER * 2
+    cols, x = [], MARGIN
+    for w in widths:
+        cols.append((x, inner * w))
+        x += inner * w + GUTTER
 
-    # Spelled month — see _card_date. The value handed in is still ISO, and
-    # stays ISO everywhere else. Fitted only as a floor, for a font wider
-    # than the ones measured against.
-    when = _card_date(expires_on)
-    wf = _fit(d, when, col_w - VAL_TRACK * len(when), start=VAL, minimum=20)
-    _draw_tracked(d, (mid + 14, y), when, wf, INK, VAL_TRACK)
+    # A room keeps its own name on the card, minus the word the label is
+    # already carrying -- "Studio 2" under STUDIO prints as "2". A room
+    # renamed to something else prints in full, because then the label is
+    # the only thing saying what kind of thing it is.
+    room = (studio or "").strip()
+    if room.lower().startswith("studio "):
+        room = room[7:].strip()
+    when = _card_date(expires_on)      # spelled month -- see _card_date
+    cells = [(str(sessions_total), "SESSION" if sessions_total == 1 else "SESSIONS"),
+             (when, "VALID UNTIL"),
+             (room or "\u2014", "STUDIO")]
+
+    for (x0, w), (_value, cap) in zip(cols, cells):
+        _centre_tracked(d, x0, w, y, cap, label, MUTE, 2.2)
+    y += 22
+
+    for (x0, w), (value, _cap) in zip(cols, cells):
+        # Fitted only as a floor, for a font wider than the ones measured
+        # against. Letter-spaced the way the member number above is set:
+        # same treatment, not the same font or colour, so the card's figures
+        # read as one family rather than a footer bolted on.
+        f = _fit(d, value, w - VAL_TRACK * len(value), start=VAL, minimum=18)
+        _centre_tracked(d, x0, w, y, value, f, INK, VAL_TRACK)
     y += 58
 
-    # subtle divider between the two columns
-    d.line([mid, tile[3] + 40 + 8, mid, y - 6], fill=RULE, width=1)
+    # subtle dividers between the three columns
+    for x0, w in cols[:-1]:
+        rule_x = x0 + w + GUTTER / 2
+        d.line([rule_x, tile[3] + 40 + 8, rule_x, y - 6], fill=RULE, width=1)
 
     d.line([MARGIN, y, CARD_W - MARGIN, y], fill=RULE, width=1)
     y += 20
@@ -433,7 +465,8 @@ def issue(repo, client_id: int, class_id: int) -> dict:
         return r
     png = build_card(client_id, r["client_name"], r["token"],
                      r["sessions_total"], r["expires_on"],
-                     class_name=r["class_name"], colour=r["class_colour"])
+                     class_name=r["class_name"], colour=r["class_colour"],
+                     studio=r.get("studio_name"))
     now = db.now()
     slug = class_slug(r["class_name"])
     images.store(repo, images.CARD, client_id, png, "image/png",

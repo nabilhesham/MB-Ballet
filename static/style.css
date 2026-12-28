@@ -3,7 +3,7 @@
 
    Light rather than the usual dark admin panel: staff look at this all day in
    a bright room. The palette is taken straight from the academy's logo — the
-   purple #87438E of the dancer and the pink #EAAECA of the panel behind her —
+   black of the dancer and the lettering, on paper —
    so the software and the studio's printed material read as one thing.
    Headings use a serif for character; numbers and identifiers use mono so they
    stay scannable in tables.
@@ -13,32 +13,36 @@
    ========================================================================== */
 
 :root{
-  --paper:#FBF9FC;
+  --paper:#FAFAFA;
   --surface:#FFFFFF;
-  --surface-2:#F7F2F8;
-  --surface-3:#EFE6F1;
-  --line:#E6DCEA;
-  --line-soft:#F0E9F2;
+  --surface-2:#F4F4F5;
+  --surface-3:#E9E9EB;
+  --line:#E3E3E5;
+  --line-soft:#EFEFF1;
 
-  --ink:#1F1622;
-  --mute:#6B5F70;
-  --dim:#9C90A2;
+  --ink:#121212;
+  --mute:#5E5E63;
+  --dim:#97979C;
 
-  /* straight from the logo */
-  --brand:#87438E;
-  --brand-soft:#F6E9F4;
-  --brand-deep:#67306D;
-  --pink:#EAAECA;
-  --pink-soft:#FBF0F6;
+  /* straight from the logo, which is black line art -- the greys above are
+     neutral for the same reason: they used to carry a purple tint that read
+     as a colour cast once nothing on the page was purple. The status
+     colours below are deliberately NOT neutral; they are how reception
+     reads state at a glance and they are not part of the brand. */
+  --brand:#141414;
+  --brand-soft:#F0F0F1;
+  --brand-deep:#000000;
+  --pink:#8A8A90;
+  --pink-soft:#F3F3F4;
 
   --ok:#3D7F55;      --ok-soft:#E7F1EA;
   --bad:#B94236;     --bad-soft:#FBE9E7;
   --warn:#A9761F;    --warn-soft:#FBF1DE;
   --info:#4A6C93;    --info-soft:#EAEFF6;
 
-  --shadow-sm:0 1px 2px rgba(50,25,55,.05);
-  --shadow:0 2px 8px rgba(50,25,55,.07), 0 1px 2px rgba(50,25,55,.04);
-  --shadow-lg:0 18px 44px rgba(50,25,55,.18);
+  --shadow-sm:0 1px 2px rgba(0,0,0,.05);
+  --shadow:0 2px 8px rgba(0,0,0,.07), 0 1px 2px rgba(0,0,0,.04);
+  --shadow-lg:0 18px 44px rgba(0,0,0,.18);
 
   --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
@@ -193,7 +197,7 @@ th[data-dir="desc"] .dt-caret{border-bottom:0;border-top:4.5px solid var(--brand
 .pill.info{color:var(--info);background:var(--info-soft)}
 .pill.grey{color:var(--mute);background:var(--surface-2)}
 .pill.brand{color:var(--brand-deep);background:var(--brand-soft)}
-.pill.pink{color:#8A3F68;background:var(--pink-soft)}
+.pill.pink{color:#4A4A4F;background:var(--pink-soft)}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;
      margin-right:7px;vertical-align:baseline;flex-shrink:0}
 
