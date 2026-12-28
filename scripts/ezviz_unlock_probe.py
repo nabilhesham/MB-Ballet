@@ -43,6 +43,7 @@ first rung from then on -- two round trips, no code change. Reading it is
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 
@@ -62,10 +63,18 @@ def fingerprint(bind: str) -> str:
     Enough of a bind to tell two apart, never enough to use.
 
     A bind code grants door access exactly as the session file does, so it
-    is masked here for the same reason the standalone script masks it: this
-    output gets pasted into chats and issues.
+    never appears here: this output is pasted into chats and issues, which
+    is the whole reason the masking exists.
+
+    **It is a hash and not the last few characters, because those are the
+    same on every row.** A bind is `sign` + `userId` and the userId is the
+    *account's*, so the academy's ten terminals all printed `...a612` --
+    safe, and useless, which fails the first half of the promise above. A
+    truncated digest tells any two apart and reveals nothing about either.
     """
-    return f"...{bind[-4:]}" if len(bind) > 4 else "(short)"
+    if not bind:
+        return "(none)"
+    return hashlib.sha256(bind.encode()).hexdigest()[:8]
 
 
 def from_env(lock: str) -> tuple[str, str]:
@@ -174,11 +183,17 @@ def candidates(terms: list[dict]):
     """
     (label, bind, type) per attempt, most likely first.
 
-    Newest terminal first because that is what a lock enrolled last is
-    likeliest to know, and `type` sent before omitted because sending it is
-    what opens the lock that does work.
+    **Ordered by `door.ranked()`, the app's own list**, rather than by a
+    sort of this script's own: a probe that ordered terminals its way could
+    prove a bind on its fourth attempt that the app reaches first, or the
+    reverse, and the point of the exercise is to learn something about what
+    the kiosk will do. Real phones therefore come before this integration's
+    own terminal and any `hassio`, newest-first within each.
+
+    `type` sent before omitted, because sending it is what opens the lock
+    that does work.
     """
-    for t in sorted(terms, key=lambda t: t["last"], reverse=True):
+    for t in door.ranked(terms):
         bind = t["sign"] + t["user_id"]
         for label, kind in (("with type", door.REMOTE_UNLOCK_TYPE),
                             ("no type", None)):
