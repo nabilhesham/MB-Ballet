@@ -213,12 +213,21 @@ jobs:
           # does the Mongo URI, which carries a password.)
           EZVIZ_EMAIL: ${{ secrets.EZVIZ_EMAIL }}
           EZVIZ_LOCK_SERIAL: ${{ secrets.EZVIZ_LOCK_SERIAL || vars.EZVIZ_LOCK_SERIAL }}
-          # The second room's lock. Same either-tab rule, same reason: it is
-          # a device id, not a credential. Left unset, a two-room academy
-          # builds with a door on Studio 1 only, and Studio 2's serial is
-          # typed in on the Studios screen instead.
+          # The other room's lock. Same either-tab rule, same reason: it is
+          # a device id, not a credential. The two keys pair by POSITION
+          # with access.DEFAULT_STUDIOS, so since the academy relabelled
+          # its rooms EZVIZ_LOCK_SERIAL is Studio 2's and this one is
+          # Studio 1's -- left unset, a two-room academy builds with a door
+          # on Studio 2 only and Studio 1's serial is typed in on the
+          # Studios screen. (That sentence said "Studio 1 only" until the
+          # relabelling was carried into it: a comment left behind saying
+          # something different is how the wrong binary reached the
+          # reception Mac, and this file has now done it twice.)
           EZVIZ_LOCK_SERIAL_2: ${{ secrets.EZVIZ_LOCK_SERIAL_2 || vars.EZVIZ_LOCK_SERIAL_2 }}
           EZVIZ_REGION: ${{ secrets.EZVIZ_REGION || vars.EZVIZ_REGION }}
+          # Passed through, and worth NOT setting: it pins the unlock to one
+          # bound phone across every lock on the account, which is what kept
+          # the academy's second lock shut. See .env.example.
           EZVIZ_TERMINAL: ${{ secrets.EZVIZ_TERMINAL || vars.EZVIZ_TERMINAL }}
           BACKEND: ${{ inputs.backend }}
         run: |
