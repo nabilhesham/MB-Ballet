@@ -387,5 +387,21 @@ def open_door(body: DoorOpenIn = None):
         # apart from the laptop that hit it.
         print(f"  Door: {target['name'] or 'the lock'} did not open -- "
               f"{r.get('technical') or r.get('detail')}", flush=True)
+    else:
+        # **A success is printed too, and its absence cost two rounds.** The
+        # academy's second lock reported OPENED on every press for weeks
+        # while the bolt never moved, and the log said nothing at all --
+        # because only failures were printed, and this was not a failure as
+        # far as anything here could tell. The serial and the rung are the
+        # two facts that settle it: which lock was actually addressed, and
+        # how. Reading them out of a cache file beside the database is what
+        # we did instead, twice.
+        #
+        # A serial is a device id and opens nothing on its own (it is on the
+        # Studios screen already), and this console is on 127.0.0.1.
+        print(f"  Door: {target['name'] or 'the lock'} opened"
+              f" ({target['serial']}"
+              f"{', via ' + r['via'] if r.get('via') else ''},"
+              f" {r.get('ms')}ms)", flush=True)
     # Which room, so the kiosk can say it without resolving anything itself.
     return {**r, "studio_id": target["studio_id"], "studio": target["name"]}

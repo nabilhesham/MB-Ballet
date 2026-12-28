@@ -1005,3 +1005,44 @@ def test_the_kiosk_opens_a_lock_only_the_library_call_opens(
     assert r["ok"] is True, r
     assert r["studio"] == "Studio 2"
     assert opened == ["BK5433491"]
+
+
+def test_the_console_names_the_lock_and_the_rung_on_a_success(
+        client, monkeypatch, capsys):
+    """
+    **A success printing nothing is how a door that never opened went on
+    reporting that it had.** The academy's second lock answered OPENED on
+    every press for weeks while the bolt stayed shut, and the log said
+    nothing at all, because only failures were printed -- and as far as
+    anything here could tell, this was not a failure. The serial says which
+    lock was addressed and the rung says how; between them they are the
+    whole diagnosis, and we read both out of a cache file instead. Twice.
+    """
+    a = client.academy
+    a.repo.update("studios", a.studio1, {"lock_serial": "BK-ONE"})
+    monkeypatch.setattr(door, "open_door",
+                        lambda serial=None, where=None: {
+                            "ok": True, "detail": f"{where} opened",
+                            "via": "the library's own unlock", "ms": 42})
+
+    client.post("/api/access/door/open", json={"studio_id": a.studio1})
+
+    out = capsys.readouterr().out
+    assert "Studio 1 opened" in out
+    assert "BK-ONE" in out, out
+    assert "via the library's own unlock" in out, out
+
+
+def test_a_success_from_an_older_unlock_still_prints(client, monkeypatch):
+    """
+    `via` is read with .get on purpose: this is the one line that must not
+    be the thing that raises, and open_door() is also called from the kiosk
+    straight after a check-in that is already recorded.
+    """
+    a = client.academy
+    a.repo.update("studios", a.studio1, {"lock_serial": "BK-ONE"})
+    monkeypatch.setattr(door, "open_door",
+                        lambda serial=None, where=None: {
+                            "ok": True, "detail": "ok"})
+    r = client.post("/api/access/door/open", json={"studio_id": a.studio1})
+    assert r.status_code == 200

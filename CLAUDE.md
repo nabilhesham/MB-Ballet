@@ -511,6 +511,14 @@ scripts/          Run by hand, never imported by the app -- see the rule
                    access.door_target() so it opens what the kiosk's own
                    button would. Imports config, door and access rather
                    than reimplementing any of them -- see the door section.
+  ezviz_unlock_probe.py  Finds which unlock a lock accepts, with somebody
+                   watching the door. Every terminal on the account, with
+                   and without `type`, on the route the device declares --
+                   and it asks after each acceptance whether the bolt
+                   actually moved, because a 200 from the cloud is not an
+                   open door and nothing else in the app can tell the two
+                   apart. A yes writes that lock's own bind file; an
+                   acceptance alone writes nothing. See the door section.
   class_visitors.py  Reports which clients are on a class's roster only as
                    cross-class visitors. A report and not a migration --
                    see the note under it.
@@ -3187,8 +3195,8 @@ refusal: ...`. A skipped rung says so rather than counting as an attempt.
 Two rounds were spent on failures that did not say what they tried; this is
 the correction, and it applies to the next one as much as this.
 
-**The last rung is `pyezvizapi`'s own `remote_unlock()`, because that is the
-call that was run against `BK5433491` and accepted.** The URL is identical
+**The last rung is `pyezvizapi`'s own `remote_unlock()`, which answered
+where ours did not.** The URL is identical
 to `_unlock()`'s — `/v3/iot-feature/action/<serial>/DoorLock/0/DoorLockMgr/
 RemoteUnlockReq` either way — so everything that differs is in the body, and
 five things do:
@@ -3209,13 +3217,14 @@ with the identical `98324` / `0x00018014` — so the pairing
 load-bearing, changes nothing here. It is recorded as disproved rather than
 dropped, because it is the first thing anybody will reach for again.
 
-**What the lock actually refuses is `type`.** The shapes that open it are
-the ones that send no `type` at all; `_unlock()` and the first shape both
-send `unLinkIPC`, which is the enum the probe derived from the lock's own
-`resourceInfos` and which `BK5433560` accepts. Two locks of the same model
-and firmware, one of which wants the field and one of which refuses it —
-which is the same shape as the bind disagreement above, and the reason the
-ladder remembers per lock rather than looking for one rule.
+**It is not `type` either, and that paragraph used to say it was.** The
+claim was that the shapes opening this lock are the ones sending no `type`
+at all. They send no `type` *and* address a different route, and it was the
+route — see "A 200 is not an open door" below, which is the correction to
+this whole passage. `type` is `unLinkIPC`, the enum the probe derived from
+the lock's own `resourceInfos`, and `BK5433560` accepts it; whether
+`BK5433491` minds it is **not known**, because every shape that omitted it
+on the right route was refused too.
 
 **A refusal naming the schema is the device validating, not the lock
 declining**, and telling the two apart is what `deviceMeta` is for. Sending
@@ -3224,17 +3233,52 @@ declining**, and telling the two apart is what `deviceMeta` is for. Sending
 malformed request, nothing to do with this lock. `LOCK_NO = 1` is that
 minimum, read off that answer.
 
-**The library's call has three shapes, because its first one got a
+**The library's call has two shapes, because its first one got a
 *different* refusal rather than an open door.** `BK5433491` answers our own
 payload with `98324` / `0x00018014` and the library's with `code 3` /
 `0x00000003`, which is the device rejecting something else about the body —
-so the two fields left to vary are tried in the same press: whether `type`
-is sent at all, and the route (`DoorLock`/`0` from the lock's own
-`resourceInfos` against the library's default `Video`/`1`). Establishing
-those one at a time had already cost three rounds of "still does not open".
-`_LIBRARY_SHAPES` is the list, each rung is named in the failure, and the
-lock warms to whichever opened it rather than to the first — **which is
-what opened Studio 2**, on one press, with the first shape refused.
+so the one field left to vary is tried in the same press: whether `type` is
+sent at all. Establishing these one at a time had already cost three rounds
+of "still does not open". `_LIBRARY_SHAPES` is the list, each rung is named
+in the failure, and the lock warms to whichever opened it rather than to the
+first.
+
+**There was a third shape and it was a lie. This is the correction to
+everything above it, so read it before trusting any of it.** `library-plain`
+passed `resource_id=None`, which lets the library fall back to its own
+default route of `Video`/`1` — a resource `BK5433491` does not use as its
+door. The cloud answered `meta.code 200`, the library's `_ensure_ok()` was
+satisfied, `open_door()` reported success, and **the bolt never moved**. The
+kiosk said STUDIO 2 OPENED on every press for weeks over a lock that had
+never once opened, and succeeding made it the rung `_via_file()` remembered,
+so every later press went straight back to it and the two real shapes were
+never reached again. It was the reception laptop that found out, the way all
+four of these have been.
+
+**A 200 is the cloud accepting a request, not a door opening**, and that is
+the lesson under every paragraph in this section — learnt twice, because the
+first time only taught us that an HTTP 400 can carry a refusal. There is no
+feedback from the lock (see the audit-trail gap under Known gaps), so
+nothing here can catch this by itself. Two things follow and both are
+load-bearing:
+
+* **Never address a route the device's own `resourceInfos` does not
+  declare**, however well it answers. `tests/test_door.py` asserts every
+  library rung names `DoorLock`/`0`, and that is the only reason a future
+  shape cannot bring this back.
+* **A success says which rung opened it**, in `open_door()`'s `via` and on
+  the console from `api/access_routes.py`. Until this, success was the one
+  outcome that printed nothing — so the single fact that settles a false
+  open lived in a cache file beside the database and nowhere else, and was
+  read out of it by hand, twice.
+
+**Two claims in the pages above were built on that false success and both
+are now withdrawn**: that the lock refuses `type` (it refuses the route),
+and that it opens on the newest terminal (it refuses that bind as well —
+see the table below). A door whose "proven" facts come from a mechanism
+that cannot tell acceptance from an open door will keep producing them, so
+when one of these is settled next, settle it the way the remaining
+uncertainty below says: with somebody watching the lock.
 
 It is last so the two-call fast path still opens Studio 1 in two round
 trips, and **the rung that worked is remembered per lock**
@@ -3269,23 +3313,43 @@ enrolled on its own, has one, and refused it with
  "moreInfo":{"deviceMeta":{"code":"0x00018014"}}}}
 ```
 
-while opening on the newest terminal of all, which was this integration's
-own. `deviceMeta` is the tell: the cloud reached the lock and the *lock*
+`deviceMeta` is the tell: the cloud reached the lock and the *lock*
 refused, so the serial, the session and the route were never the problem.
 Both locks report the same model, the same firmware and the same
 `DoorLock`/`0` route, so the bind is the only thing left that differs.
 
-**The two want opposite binds, and that was checked rather than assumed:**
+**Here is everything that has actually been watched, and the gap in it:**
 
-| | phone bind | newest terminal |
-|---|---|---|
-| `BK5433560`, 16 users | opens | refused |
-| `BK5433491`, 1 user | refused | opens |
+| | phone bind | newest terminal | opens at all |
+|---|---|---|---|
+| `BK5433560`, 16 users | opens | refused | **yes**, seen |
+| `BK5433491`, 1 user | refused | refused | **no** — only from EZVIZ's own app |
 
-So there is no single rule to collapse these into — which is what makes the
-per-lock cache below a requirement and not a tidiness. Both rows were run
-against the real locks; `tests/test_door.py` holds the pair, including that
-each lock's second unlock is warm.
+**The second row used to read "newest terminal: opens", and it was the
+false success talking.** Nothing has ever opened that lock from this app.
+Its `.via` marker said `library-plain`, which means the ladder walked *past*
+the newest-terminal rung to reach it — so that rung was refused, and the
+table was recording a cloud 200 from the `Video`/`1` route as an open door.
+Both of the first lock's rows were watched; none of the second's had been.
+
+So there is still no single rule to collapse the binds into — which is what
+makes the per-lock cache below a requirement and not a tidiness — but the
+reason is now the first row alone. `tests/test_door.py` holds the shapes and
+the warm second unlock; what it cannot hold is whether a bolt moved.
+
+**What is left to vary on `BK5433491` is the terminal, and only two of them
+have been tried.** `open_door()` asks for the rule's pick and then the
+newest; an account has more than two, and a lock enrolled on its own with a
+single user refusing every bind but that user's is the ordinary explanation
+for `0x00018014`. `scripts/ezviz_unlock_probe.py` is what walks the rest —
+every terminal on the account, with and without `type`, on the declared
+route, one at a time, **asking after each acceptance whether the lock
+actually moved**, because that is the only authority there is. A yes writes
+that lock's own bind file and the kiosk is warm on its first rung with no
+code change; nothing is written on an acceptance alone, which is the whole
+distinction this section was missing. If every terminal is refused, the
+answer is not in this app at all: the lock is declining an identity, and
+the fix is to enrol this account on it the way the first one was.
 
 **So the retry varies the terminal, where it used to repeat itself.** On a
 rejection `open_door()` called `_fetch_bind_code(client)` a second time —
@@ -3913,13 +3977,29 @@ physically cannot read QR), USB HID keyboard mode, must read a phone screen at
       `access.UNPAID_GRACE_SESSIONS` is a constant. If the academy ever
       wants "this family always pays at the end of the month", that is a
       field on the client, not a bigger number here.
-- [ ] The door has no audit trail. `access_events` records the scan and the
-      check-in; whether the lock physically opened is a hardware outcome
-      the receptionist is watching in real time, and storing it would be
-      schema churn for something nobody queries. Easy to add if it turns
-      out to be wanted -- and the one thing it would answer is "did the
-      door actually open for her on Tuesday", which is not currently
-      answerable.
+- [ ] **`BK5433491` -- the lock on the room now called Studio 1 -- has
+      never opened from this app.** It opens from EZVIZ's own phone app, so
+      the device and the account are fine. It refuses our two-call fast
+      path and the library's call on the route it declares, on both binds
+      tried, with `98324` / `0x00018014`: `deviceMeta` set, so the *lock*
+      is declining, not the cloud. For weeks it appeared to work -- see "A
+      200 is not an open door" in the door section, which is the reason
+      this entry is new rather than old. What is untried is the rest of the
+      account's terminals; `scripts/ezviz_unlock_probe.py` walks them with
+      somebody watching the bolt. If all are refused the answer is in
+      EZVIZ's app, not here: enrol this account on the lock the way the
+      first one was.
+- [ ] The door has no audit trail, and the cost of that turned out to be
+      higher than this entry used to claim. `access_events` records the
+      scan and the check-in; whether the lock physically opened does not
+      appear anywhere. The old reasoning was that it is "a hardware
+      outcome the receptionist is watching in real time" -- which is true
+      of the bolt and false of the *record*, because with nothing stored
+      and nothing printed, a lock reporting OPENED while never opening
+      survived for weeks and was found by a person standing at a door. A
+      success now at least names its rung on the console (see the door
+      section); storing it is still not done, and the one thing it would
+      answer is "did the door actually open for her on Tuesday".
 - [ ] The door depends on the internet and on EZVIZ's cloud staying up,
       which is the one place this app does. Nothing here queues an unlock
       for later: an unlock that arrives late is worse than one that never
