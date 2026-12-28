@@ -33,6 +33,7 @@ proves nothing, and that is the whole lesson above.
     python scripts/ezviz_unlock_probe.py --lock "Studio 1"
     python scripts/ezviz_unlock_probe.py --lock BK5433491
     python scripts/ezviz_unlock_probe.py --lock 1 --list  # facts only
+    python scripts/ezviz_unlock_probe.py --list           # terminals only
 
 On a yes it writes that lock's own bind file, so the app opens it on its
 first rung from then on -- two round trips, no code change. Reading it is
@@ -67,13 +68,61 @@ def fingerprint(bind: str) -> str:
     return f"...{bind[-4:]}" if len(bind) > 4 else "(short)"
 
 
+def from_env(lock: str) -> tuple[str, str]:
+    """
+    (serial, room name) from `.env` alone, for a database that cannot be read.
+
+    **The pairing is the app's own, never a second copy of it.** `.env`'s
+    two keys map onto `access.DEFAULT_STUDIOS` **by position**, not by the
+    number in the key: the academy's rooms were relabelled and their locks
+    were not moved, so `EZVIZ_LOCK_SERIAL_2` is Studio 1's. Spelling that
+    out again here would eventually hand this probe the other room's door,
+    which on the one tool somebody reaches for when a door will not open is
+    the mistake that costs an evening -- `scripts/ezviz_signin.py --open 1`
+    has already made it once.
+    """
+    want = dict(zip(access.DEFAULT_STUDIOS, config.ezviz_serials()))
+    named = {n.casefold(): n for n in want}
+    room = named.get(lock.casefold()) or named.get(f"studio {lock}".casefold())
+    if not room:
+        raise SystemExit(f"  .env only names {', '.join(want)}, not {lock!r}. "
+                         f"Pass the serial itself instead.")
+    if not want[room]:
+        raise SystemExit(f"  .env has no serial for {room}. Pass the serial "
+                         f"itself, or fix the database and try again.")
+    return want[room], room
+
+
 def resolve(lock: str) -> tuple[str, str]:
-    """(serial, room name) for what the kiosk's own button would open."""
+    """
+    (serial, room name) for what the kiosk's own button would open.
+
+    A serial is taken as given and the database is never opened for it,
+    which is the one form of this that works on a laptop with no network at
+    all. A room name or number is a question about the timetable, so it
+    goes through `access.door_target()` the way the kiosk's button does --
+    **but an unreachable database falls back to `.env` rather than
+    stopping.** A door fault and a network fault arrive together, and the
+    academy's rooms live on Atlas: the first run of this script died on
+    `ServerSelectionTimeoutError` with a lock sitting there unopened, which
+    is a door tool refusing to work for a reason that has nothing to do
+    with the door. Only an outage falls back; anything else still raises.
+    """
     if config.looks_like_a_serial(lock) and not lock.isdigit():
         return lock, ""
     repo = data.connect()
     try:
-        found = access.studio_by_label(repo, lock)
+        try:
+            found = access.studio_by_label(repo, lock)
+        except Exception as exc:                            # noqa: BLE001
+            if not data.outage(exc):
+                raise
+            print(f"\n  The database cannot be reached "
+                  f"({exc.__class__.__name__}), so the room is coming from "
+                  f"\n  .env instead. That is the lock the kiosk would open "
+                  f"for it either way,\n  unless somebody has changed it on "
+                  f"the Studios screen since.")
+            return from_env(lock)
         if not found:
             names = ", ".join(sorted({s["name"]
                                       for s in repo.find("studios", {})}))
@@ -102,6 +151,8 @@ def facts(client, serial: str) -> list[dict]:
         print(f"    {t['name']:<24} {fingerprint(t['sign'] + t['user_id'])}"
               f"  last {t['last']}{mine}")
 
+    if not serial:
+        return terms
     try:
         users = client.get_door_lock_users(serial)
     except Exception as exc:                                # noqa: BLE001
@@ -147,15 +198,24 @@ def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--lock", required=True, metavar="ROOM",
+    ap.add_argument("--lock", metavar="ROOM",
                     help='a studio number (1), a name ("Studio 1") '
                          'or a serial (BK5433491)')
     ap.add_argument("--list", action="store_true",
                     help="print the terminals and the lock's users, then stop")
     args = ap.parse_args()
 
-    serial, where = resolve(args.lock)
-    print(f"\n  {where or 'lock'}: {serial}")
+    # **`--list` works without a lock**, because the account's terminals are
+    # the half of the answer that needs neither a room nor a database --
+    # and a `--list` that insisted on a lock sent somebody to the very
+    # lookup that was failing, which is how the first run of this went.
+    if not args.lock and not args.list:
+        ap.error("--lock is required -- a studio number, a name or a serial. "
+                 "(--list on its own prints the account's terminals.)")
+
+    serial, where = resolve(args.lock) if args.lock else ("", "")
+    if serial:
+        print(f"\n  {where or 'lock'}: {serial}")
 
     try:
         client = door._client()
