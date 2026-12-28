@@ -483,15 +483,46 @@ def terminals(client) -> list[dict]:
     return out
 
 
-def _fetch_bind_code(client, strategy: str = "phone") -> str:
+def ranked(valid: list[dict]) -> list[dict]:
+    """
+    Every usable terminal, likeliest to open a lock first.
+
+    Real phones newest-first, then the rest -- this integration's own
+    terminal and any named `hassio`, which is a Home Assistant integration
+    rather than a phone. A lock refuses a bind naming either exactly as it
+    refuses one naming us, which is why they sort last; they are **kept**
+    rather than dropped, because a door that might open beats one that
+    cannot.
+
+    **One list, so the pick and the fallback cannot disagree about what a
+    phone is** -- and that disagreement was the whole of why the academy's
+    second lock stayed shut. The pick took the newest real phone and the
+    fallback took "the newest terminal of all", so the only way the two
+    could ever differ was the fallback choosing one of the terminals the
+    pick had deliberately excluded as unusable. On an account whose newest
+    terminal is a Home Assistant one, that is exactly what happened: the
+    fallback asked the lock to accept `Hassio`, was refused with the same
+    `0x00018014` as before, and the phone that *does* open it was never
+    reachable at all -- there was no rung left that could name a second
+    real phone. Ordering the whole list once is what gives the fallback
+    somewhere useful to go.
+    """
+    phone = [t for t in valid
+             if not t["is_me"] and t["name"].casefold() != "hassio"]
+    rest = [t for t in valid
+            if t["is_me"] or t["name"].casefold() == "hassio"]
+    return (sorted(phone, key=lambda t: t["last"], reverse=True)
+            + sorted(rest, key=lambda t: t["last"], reverse=True))
+
+
+def _fetch_bind_code(client, strategy: str = "phone", skip: str = "") -> str:
     """
     The terminal bind (a phone's `sign` + `userId`), looked up and cached.
 
     The lock treats a remote unlock as coming from a bound phone, so one has
-    to be named. `EZVIZ_TERMINAL` picks it by name; otherwise the most
-    recently active real phone wins, skipping this integration's own
-    terminal -- a bind pointing at the thing doing the asking is not a
-    phone the lock will accept.
+    to be named. `EZVIZ_TERMINAL` picks it by name; otherwise `ranked()`
+    decides, and `strategy="newest"` asks for the next one down that list
+    rather than for a different rule -- `skip` is the bind already refused.
     """
     valid = terminals(client)
     if not valid:
@@ -516,32 +547,24 @@ def _fetch_bind_code(client, strategy: str = "phone") -> str:
                 f"EZVIZ_TERMINAL={wanted!r} matched no bound terminal")
         chosen = max(hits, key=lambda t: t["last"])
     else:
-        # Two terminals are excluded rather than one, and the second is the
-        # standalone script's own rule, restored here because the script is
-        # what has been proven to open this lock: `hassio` is a Home
-        # Assistant integration's terminal, not a phone, and the lock
-        # refuses a bind naming it exactly as it refuses one naming us. An
-        # account carrying one is how the app came to pick a different
-        # terminal from the script on the same account and be rejected.
+        order = ranked(valid)
         if strategy == "newest":
-            # **The newest terminal of all, our own and `hassio` included.**
-            # The skip below is right for a lock whose user list holds that
-            # phone; a lock enrolled separately can have one user and refuse
-            # it, and then a different terminal is what opens it.
+            # **The next terminal down, not a second rule.** `BK5433491`
+            # refuses the newest real phone's bind and opens on the one
+            # after it -- watched at the lock, twice, through
+            # `scripts/ezviz_unlock_probe.py`, which is the only authority
+            # there is for whether a bolt moved. So the useful second guess
+            # is "another phone", and what it must not be is a terminal
+            # `ranked()` has already sorted to the bottom as unusable.
             #
-            # **This used to claim it was proven against the academy's second
-            # lock and it is not.** That lock refuses this bind too: the only
-            # "success" it ever had came from the `Video`/`1` rung described
-            # on `_LIBRARY_SHAPES`, which opened nothing. Varying the
-            # terminal is still the most likely answer for a one-user lock --
-            # the account has more terminals than the two this tries -- but
-            # which one is a question for the real device, and
-            # `scripts/ezviz_unlock_probe.py` is what asks it.
-            chosen = max(valid, key=lambda t: t["last"])
+            # Returning the bind it was given when nothing is left is
+            # deliberate: `_ladder()` reads that as "same bind" and reports
+            # the rung as skipped rather than spending a round trip on a
+            # refusal already had.
+            rest = [t for t in order if t["sign"] + t["user_id"] != skip]
+            chosen = (rest or order)[0]
         else:
-            others = [t for t in valid
-                      if not t["is_me"] and t["name"].casefold() != "hassio"]
-            chosen = max(others or valid, key=lambda t: t["last"])
+            chosen = order[0]
     return chosen["sign"] + chosen["user_id"]
 
 
@@ -813,14 +836,14 @@ def _ladder(client, serial: str, bind_code: str):
         # **A different terminal, not the same one again.** This used to
         # re-run the same rule over the same list and re-pick the identical
         # bind, so it could not succeed and only spent a round trip.
-        fallback = _fetch_bind_code(client, "newest")
+        fallback = _fetch_bind_code(client, "newest", skip=bind_code)
         if fallback == bind_code:
             raise _Skip("same bind")
         _unlock(client, serial, fallback)
         # Against *this* lock, so the other goes on using what works for it.
         _save(_bind_file(serial), fallback)
 
-    yield "the newest terminal's bind", newest
+    yield "another phone's bind", newest
     for key, label, shape in _LIBRARY_SHAPES:
         if key != remembered:                 # already tried, first, above
             yield label, library(key, shape)

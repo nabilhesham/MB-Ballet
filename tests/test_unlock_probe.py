@@ -151,8 +151,23 @@ def test_both_halves_of_type_are_tried_for_each_terminal(monkeypatch, tmp_path):
 def test_it_masks_the_bind_it_prints():
     """A bind grants door access, and this output gets pasted into chats."""
     mod = _script()
-    assert mod.fingerprint("s2u2abcdefgh") == "...efgh"
-    assert "s2u2abcd" not in mod.fingerprint("s2u2abcdefgh")
+    shown = mod.fingerprint("s2u2abcdefgh")
+    assert "s2u2" not in shown and "abcd" not in shown and "efgh" not in shown
+
+
+def test_the_mask_can_actually_tell_two_binds_apart():
+    """
+    **The first version could not, and the academy's own output proved it.**
+    A bind is `sign` + `userId` and the userId belongs to the *account*, so
+    masking all but the last four characters printed an identical `...a612`
+    against all ten terminals -- safe, and useless for the one job it has,
+    which is saying which row is which when somebody pastes this into a
+    chat. A digest differs wherever the binds differ.
+    """
+    mod = _script()
+    same_tail = ["sign1-a612", "sign2-a612", "sign3-a612"]
+    assert len({mod.fingerprint(b) for b in same_tail}) == 3
+    assert mod.fingerprint("sign1-a612") == mod.fingerprint("sign1-a612")
 
 
 def test_it_resolves_a_room_the_way_the_app_does():
@@ -297,3 +312,24 @@ def test_neither_lock_nor_list_is_an_argument_error(monkeypatch):
     with pytest.raises(SystemExit) as caught:
         mod.main()
     assert caught.value.code == 2
+
+
+def test_it_tries_the_terminals_in_the_order_the_app_would(monkeypatch,
+                                                           tmp_path):
+    """
+    **One list, so what the probe proves is about what the kiosk will do.**
+    A probe sorting terminals its own way could prove on its fourth attempt
+    a bind the app reaches first, or the reverse -- and the whole exercise
+    is learning something about the kiosk. `door.ranked()` is that list.
+    """
+    mod = _script()
+    lock = _Lock(cloud_takes_everything=True)
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+
+    terms = door.terminals(lock)
+    order = [f"{t['name']} / with type" for t in door.ranked(terms)]
+    assert [label for label, _b, kind in mod.candidates(terms)
+            if kind is not None] == order
+
+    # And the integration's own terminal is last rather than missing.
+    assert order[-1].startswith("mb-ballet")

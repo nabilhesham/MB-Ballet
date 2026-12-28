@@ -798,15 +798,38 @@ def test_the_phone_rule_skips_our_own_terminal_and_hassio(monkeypatch):
     assert door._fetch_bind_code(client) == "s2u2"
 
 
-def test_the_newest_rule_takes_our_own_terminal_if_it_is_newest(monkeypatch):
+def test_the_fallback_takes_another_phone_not_the_unusable_newest(monkeypatch):
     """
-    The academy's second lock has one user, refused the phone bind with
-    deviceMeta 0x00018014, and opened on the newest terminal -- which was
-    this integration's own.
+    **The academy's shape, and the watched answer.** `BK5433491` has one
+    user, refuses the newest real phone's bind, and opens on the next one
+    down -- seen at the lock, twice, through the unlock probe.
+
+    This test used to assert the opposite: that the fallback takes the
+    newest terminal of all, which on that account is a Home Assistant one.
+    It was written on a "success" that came from the `Video`/`1` rung and
+    never moved a bolt. The rule it encoded could not have worked, because
+    the ordinary pick already takes the newest real phone -- so the only
+    way the fallback could differ was by naming a terminal `ranked()` sorts
+    last as unusable, and the phone that opens the lock was unreachable.
     """
     monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
-    client = _Term("Hassio", "hassio", "SM-F971B")
-    assert door._fetch_bind_code(client, "newest") == "s0u0"
+    client = _Term("Hassio", "SM-F971B", "Marwan's iPhone")   # s0 is ours
+
+    first = door._fetch_bind_code(client)
+    assert first == "s1u1"                                    # newest phone
+    assert door._fetch_bind_code(client, "newest", skip=first) == "s2u2"
+
+
+def test_our_own_terminal_is_sorted_last_and_not_dropped(monkeypatch):
+    """
+    A door that might open beats one that cannot, so the terminals a lock
+    is *likely* to refuse stay on the list -- they just go to the bottom.
+    With no real phone at all they are all there is.
+    """
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+    client = _Term("Hassio", "hassio")                 # ours, and a hassio
+    assert door._fetch_bind_code(client) == "s0u0"
+    assert door._fetch_bind_code(client, "newest", skip="s0u0") == "s1u1"
 
 
 def test_a_refused_unlock_retries_with_a_different_terminal(monkeypatch):
@@ -911,8 +934,9 @@ def test_the_fallback_ignores_a_named_terminal(monkeypatch):
 
     # The ordinary pick still obeys it.
     assert door._fetch_bind_code(client) == "s1u1"
-    # The fallback does not, or it could never vary anything.
-    assert door._fetch_bind_code(client, "newest") == "s0u0"
+    # The fallback does not, or it could never vary anything -- and what it
+    # varies to is another *phone*, which is what opens the academy's lock.
+    assert door._fetch_bind_code(client, "newest", skip="s1u1") == "s2u2"
 
 
 def test_a_named_terminal_still_opens_the_lock_that_wants_it(monkeypatch, tmp_path):
@@ -926,13 +950,13 @@ def test_a_named_terminal_still_opens_the_lock_that_wants_it(monkeypatch, tmp_pa
 
     def _unlock(client, serial, bind_code):
         tried.append(bind_code)
-        if bind_code != "s0u0":            # only the newest opens this one
+        if bind_code != "s2u2":        # only another phone opens this one
             raise door.DoorTrouble("refused", "deviceMeta 0x00018014")
 
     monkeypatch.setattr(door, "_unlock", _unlock)
 
     assert door.open_door("BK5433491", "Studio 2")["ok"] is True
-    assert tried == ["s1u1", "s0u0"], "named terminal, then the newest"
+    assert tried == ["s1u1", "s2u2"], "named terminal, then another phone"
 
 
 def _bare_http_error(body='{"meta":{"code":98324}}', status=400):
@@ -1078,7 +1102,7 @@ def test_a_failure_names_every_attempt(monkeypatch, tmp_path):
     got = door.open_door("BK5433491", "Studio 2")
     assert got["ok"] is False
     assert "internet" not in got["detail"], got["detail"]
-    for rung in ("the bind we hold", "the newest terminal's bind",
+    for rung in ("the bind we hold", "another phone's bind",
                  "the library's own unlock"):
         assert rung in got["technical"], got["technical"]
     assert "98324" in got["technical"]

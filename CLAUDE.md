@@ -3230,9 +3230,10 @@ claim was that the shapes opening this lock are the ones sending no `type`
 at all. They send no `type` *and* address a different route, and it was the
 route — see "A 200 is not an open door" below, which is the correction to
 this whole passage. `type` is `unLinkIPC`, the enum the probe derived from
-the lock's own `resourceInfos`, and `BK5433560` accepts it; whether
-`BK5433491` minds it is **not known**, because every shape that omitted it
-on the right route was refused too.
+the lock's own `resourceInfos`, and `BK5433560` accepts it. **`BK5433491`
+requires it** — settled since, by two refusals of one bind on one route
+differing only in that field; see the table below, which is also where the
+one combination still untried is named.
 
 **A refusal naming the schema is the device validating, not the lock
 declining**, and telling the two apart is what `deviceMeta` is for. Sending
@@ -3326,49 +3327,75 @@ refused, so the serial, the session and the route were never the problem.
 Both locks report the same model, the same firmware and the same
 `DoorLock`/`0` route, so the bind is the only thing left that differs.
 
-**Here is everything that has actually been watched, and the gap in it:**
+**Here is everything that has actually been watched, with somebody at the
+lock, which is the only authority there is:**
 
-| | phone bind | newest terminal | opens at all |
-|---|---|---|---|
-| `BK5433560`, 16 users | opens | refused | **yes**, seen |
-| `BK5433491`, 1 user | refused | refused | **no** — only from EZVIZ's own app |
+| | opens on | refuses |
+|---|---|---|
+| `BK5433560`, 16 users | the newest real phone's bind, `type` sent | the newest terminal of all (`Hassio`) |
+| `BK5433491`, 1 user (`marwan`) | **the second real phone down** (`SM-F971B`), `type` sent | the newest real phone, and `Hassio`, both `0x00018014` |
 
-**The second row used to read "newest terminal: opens", and it was the
-false success talking.** Nothing has ever opened that lock from this app.
-Its `.via` marker said `library-plain`, which means the ladder walked *past*
-the newest-terminal rung to reach it — so that rung was refused, and the
-table was recording a cloud 200 from the `Video`/`1` route as an open door.
-Both of the first lock's rows were watched; none of the second's had been.
+**Both locks open on our own two-call fast path**, same route, same
+`type` — so `_unlock()` was never the problem and neither was the
+library. The one thing that differs between them is **which bound terminal
+the lock will accept**, and that is a property of how each was enrolled
+rather than anything this app can derive.
 
-So there is still no single rule to collapse the binds into — which is what
-makes the per-lock cache below a requirement and not a tidiness — but the
-reason is now the first row alone. `tests/test_door.py` holds the shapes and
-the warm second unlock; what it cannot hold is whether a bolt moved.
+**Two earlier versions of this table were wrong in opposite directions**,
+and both were written from something other than a bolt moving. The first
+read "newest terminal: opens" for `BK5433491` — that was the `Video`/`1`
+rung's cloud 200, which opened nothing. The second read "never opens from
+this app", which was true of every shape tried and false about the lock.
+`scripts/ezviz_unlock_probe.py` is what settled it, by asking a person;
+this table should only ever be edited from that.
 
-**What is left to vary on `BK5433491` is the terminal, and only two of them
-have been tried.** `open_door()` asks for the rule's pick and then the
-newest; an account has more than two, and a lock enrolled on its own with a
-single user refusing every bind but that user's is the ordinary explanation
-for `0x00018014`. `scripts/ezviz_unlock_probe.py` is what walks the rest —
-and it is deliberately usable with the business record unreachable, since
-that is the state a door fault tends to arrive in: a serial passed to
-`--lock` opens no database, and a room falls back to `.env`'s own pairing
-rather than refusing —
-every terminal on the account, with and without `type`, on the declared
-route, one at a time, **asking after each acceptance whether the lock
-actually moved**, because that is the only authority there is. A yes writes
-that lock's own bind file and the kiosk is warm on its first rung with no
-code change; nothing is written on an acceptance alone, which is the whole
-distinction this section was missing. If every terminal is refused, the
-answer is not in this app at all: the lock is declining an identity, and
-the fix is to enrol this account on it the way the first one was.
+**`type` is required by `BK5433491`, and this is how that was read off.**
+Same bind, same route, one difference: with `type` the refusal is `98324` /
+`0x00018014`, without it `code 3` / `0x00000003`. Two refusals, so the
+device is rejecting the *body* before it ever reaches the identity check —
+`0x00018014` is the lock declining a bind it does not know, and `0x00000003`
+arrives earlier than that. What was **not** tried is the accepted bind with
+`type` omitted, because the probe stops at the first yes; it does not matter
+operationally, since the fast path always sends it, and
+`tests/test_door.py` holds that it does. This replaces the paragraph above
+that recorded whether this lock minds `type` as "not known".
 
-**So the retry varies the terminal, where it used to repeat itself.** On a
-rejection `open_door()` called `_fetch_bind_code(client)` a second time —
-the same rule over the same terminal list, which re-picks the identical
-bind. It could not succeed and only spent a round trip. It now asks for the
-`newest` terminal instead, and gives up when that is the bind it already
-tried, so a genuine refusal is still asked once.
+**The fallback could not have found the phone that works, and that is the
+structural half of the bug.** `_fetch_bind_code()`'s ordinary pick already
+takes the newest **real phone** — skipping this integration's own terminal
+and any named `hassio` — while the fallback took "the newest terminal of
+all". So the only way the two could ever differ was the fallback naming one
+of the terminals the pick had deliberately excluded as unusable, and on an
+account whose newest terminal is a Home Assistant one that is exactly what
+it did: it asked `BK5433491` to accept `Hassio`, got the same
+`0x00018014`, and there was no rung left anywhere that could name a
+*second* real phone. The lock's answer was sitting one row further down a
+list nothing ever walked.
+
+`door.ranked()` is the fix and it is one list rather than two rules: every
+usable terminal, real phones newest-first, then our own and `hassio` at
+the bottom — **kept, not dropped**, since a door that might open beats one
+that cannot. The pick takes the first of it and the fallback takes the
+first that is not the bind just refused, so "another phone" is a rung that
+can actually succeed. It is still **one** extra round trip, not nine: a
+ladder that walked every terminal would be five seconds with somebody at
+the counter, and the probe is where exhaustive belongs. Seven tests in
+`tests/test_door.py` pin that ordering.
+
+**The probe reads the same list**, so what it proves is about what the
+kiosk will do. A probe sorting terminals its own way could prove on its
+fourth attempt a bind the app reaches first, or the reverse.
+
+**`EZVIZ_TERMINAL` was what actually kept Studio 1 shut**, and it is worth
+sitting with, because the setting exists to be helpful. It pins the pick to
+one phone by name — so on this account it named a phone `BK5433491`
+refuses, the fallback named `Hassio`, which it also refuses, and
+`SM-F971B`, which the unset default would have chosen *first*, was never
+asked. One setting, added to make the door deterministic, made the one
+answer that works unreachable on the one lock that needed it. With a
+per-lock bind now cached the kiosk no longer depends on either, but the
+reading stands: **a hand-pinned terminal is a statement about one lock on
+an account that has two.**
 
 **The fallback ignores `EZVIZ_TERMINAL`, and that was nearly the whole fix
 undone.** That setting names one terminal and is checked before the pick, so
@@ -3384,9 +3411,16 @@ the shared file.** One account, one session, one bind was right while there
 was one lock; two locks wanting different terminals means a single cached
 bind cannot serve both, and writing the one that opens Studio 2 would make
 Studio 1 fail on its next unlock. `_bind_file(serial)` is that per-lock
-file, `_load_bind(serial)` prefers it, and it is written only after the
-fallback has actually opened the door. The shared `.bind` stays the default
-and is what `scripts/ezviz_signin.py` writes.
+file, `_load_bind(serial)` prefers it, and it is written only after a door
+has actually opened — by the fallback, or by the probe once a person has
+said the bolt moved. The shared `.bind` stays the default and is what
+`scripts/ezviz_signin.py` writes.
+
+**It is the file that currently opens Studio 1**, written by the probe, and
+it sits beside the binary like the session does. So it travels the same
+way: a rebuild leaves it alone (`BUILD_EXE.bat` only deletes the exe), and a
+*new* machine needs it copied in beside `.ezviz_token.json` or that lock
+falls back to the ladder and the account's terminal rule again.
 
 `.gitignore` had to grow for it: it listed `.ezviz_token.json.bind` as an
 exact name, which a per-lock `.bind.<serial>` does not match — so the new
@@ -3989,18 +4023,19 @@ physically cannot read QR), USB HID keyboard mode, must read a phone screen at
       `access.UNPAID_GRACE_SESSIONS` is a constant. If the academy ever
       wants "this family always pays at the end of the month", that is a
       field on the client, not a bigger number here.
-- [ ] **`BK5433491` -- the lock on the room now called Studio 1 -- has
-      never opened from this app.** It opens from EZVIZ's own phone app, so
-      the device and the account are fine. It refuses our two-call fast
-      path and the library's call on the route it declares, on both binds
-      tried, with `98324` / `0x00018014`: `deviceMeta` set, so the *lock*
-      is declining, not the cloud. For weeks it appeared to work -- see "A
-      200 is not an open door" in the door section, which is the reason
-      this entry is new rather than old. What is untried is the rest of the
-      account's terminals; `scripts/ezviz_unlock_probe.py` walks them with
-      somebody watching the bolt. If all are refused the answer is in
-      EZVIZ's app, not here: enrol this account on the lock the way the
-      first one was.
+- [x] **`BK5433491` -- the lock on the room now called Studio 1 -- opens.**
+      It was never the route, the serial, the session or the library: it
+      refuses every bind but one, and the one it accepts is the *second*
+      real phone on the account, which nothing in the app could reach
+      because the pick took the first and the fallback took a Home
+      Assistant terminal. `scripts/ezviz_unlock_probe.py` found it with
+      somebody watching the bolt, which is the only authority there is --
+      see the watched table in the door section, and `door.ranked()` for
+      the one-list fix. It stays on this list as a **fixed** entry for the
+      thing that is still true: **nothing in this app can tell an accepted
+      request from an open door**, so every "proven" fact here has to come
+      from a person at the lock, and two earlier versions of that table did
+      not.
 - [ ] The door has no audit trail, and the cost of that turned out to be
       higher than this entry used to claim. `access_events` records the
       scan and the check-in; whether the lock physically opened does not
