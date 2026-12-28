@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS classes (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     name           TEXT NOT NULL,
     description    TEXT,
-    colour         TEXT NOT NULL DEFAULT '#87438E',
+    colour         TEXT NOT NULL DEFAULT '#141414',
     duration_hours REAL NOT NULL DEFAULT 1.5,
     -- "primary", "level 8", "grade 6" -- the wording the roster sheets use.
     level          TEXT,

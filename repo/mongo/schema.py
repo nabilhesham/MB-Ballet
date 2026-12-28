@@ -39,7 +39,7 @@ FIELDS = {
         "name": None, "notes": None, "lock_serial": None, "active": 1,
     },
     "classes": {
-        "name": None, "description": None, "colour": "#87438E",
+        "name": None, "description": None, "colour": "#141414",
         "duration_hours": 1.5, "level": None, "instructor_id": None,
         "studio_id": None, "active": 1,
     },
