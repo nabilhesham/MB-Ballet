@@ -156,21 +156,12 @@ def _unlock(room: str) -> str:
 
     repo = data.connect()
     try:
-        rooms = repo.find("studios", {})
-        by_name = {s["name"].casefold(): s for s in rooms}
-        # **Name first, id only as a fallback, and a bare number is a
-        # name.** It used to be the other way round, which was the same
-        # answer right up until the academy relabelled its rooms: the room
-        # with id 1 is called Studio 2 now, so `--open 1` opened Studio 2
-        # while plainly meaning Studio 1. This is the script somebody runs
-        # when a door is already not working, so handing them the wrong
-        # room costs a whole round of diagnosis -- which this door has
-        # spent several of already.
-        found = (by_name.get(room.casefold())
-                 or by_name.get(f"studio {room}".casefold())
-                 or {str(s["id"]): s for s in rooms}.get(room))
+        # One rule, in access.py, shared with ezviz_unlock_probe.py -- see
+        # access.studio_by_label() for why a bare number is a name.
+        found = access.studio_by_label(repo, room)
         if not found:
-            names = ", ".join(sorted({s["name"] for s in rooms}))
+            names = ", ".join(sorted({s["name"]
+                                      for s in repo.find("studios", {})}))
             return f"No studio called {room!r}. There is: {names}"
         target = access.door_target(repo, studio_id=found["id"])
     finally:

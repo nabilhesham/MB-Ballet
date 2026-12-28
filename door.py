@@ -450,6 +450,39 @@ def _client():
     return client
 
 
+def terminals(client) -> list[dict]:
+    """
+    Every usable bound terminal on the account, normalised.
+
+    `{"sign", "user_id", "name", "last", "is_me"}` per terminal; the bind a
+    lock is told the unlock came from is `sign + user_id`.
+
+    **One list, because two readers would eventually disagree about what a
+    terminal is.** `_fetch_bind_code()` below picks one of these by rule and
+    `scripts/ezviz_unlock_probe.py` walks all of them against a lock that
+    refuses the rule's answer -- and a probe that normalised the list its own
+    way could prove a bind the app would then never choose, which is the
+    script-opens-it-and-the-app-does-not shape this module keeps meeting.
+
+    Read-only, one round trip, and it never returns a bind: the caller
+    assembles that from the two halves.
+    """
+    mine = (client._token or {}).get("feature_code")
+    out = []
+    for t in client.get_terminals().get("terminals", []):
+        sign = str(t.get("sign") or "").strip()
+        user_id = str(t.get("userId") or "").strip()
+        if not sign or not user_id:
+            continue
+        out.append({
+            "sign": sign, "user_id": user_id,
+            "name": str(t.get("name") or t.get("terminalName") or user_id),
+            "last": str(t.get("lastModifytime") or t.get("lastModifyTime") or ""),
+            "is_me": sign == mine,
+        })
+    return out
+
+
 def _fetch_bind_code(client, strategy: str = "phone") -> str:
     """
     The terminal bind (a phone's `sign` + `userId`), looked up and cached.
@@ -460,19 +493,7 @@ def _fetch_bind_code(client, strategy: str = "phone") -> str:
     terminal -- a bind pointing at the thing doing the asking is not a
     phone the lock will accept.
     """
-    mine = (client._token or {}).get("feature_code")
-    valid = []
-    for t in client.get_terminals().get("terminals", []):
-        sign = str(t.get("sign") or "").strip()
-        user_id = str(t.get("userId") or "").strip()
-        if not sign or not user_id:
-            continue
-        valid.append({
-            "sign": sign, "user_id": user_id,
-            "name": str(t.get("name") or t.get("terminalName") or user_id),
-            "last": str(t.get("lastModifytime") or t.get("lastModifyTime") or ""),
-            "is_me": sign == mine,
-        })
+    valid = terminals(client)
     if not valid:
         raise DoorTrouble(
             "No phone is linked to the EZVIZ account — open the EZVIZ app on "
@@ -506,9 +527,16 @@ def _fetch_bind_code(client, strategy: str = "phone") -> str:
             # **The newest terminal of all, our own and `hassio` included.**
             # The skip below is right for a lock whose user list holds that
             # phone; a lock enrolled separately can have one user and refuse
-            # it, and then this is the bind that opens it. Proven against the
-            # academy's second lock, which refused the phone bind with
-            # deviceMeta 0x00018014 and opened on this one.
+            # it, and then a different terminal is what opens it.
+            #
+            # **This used to claim it was proven against the academy's second
+            # lock and it is not.** That lock refuses this bind too: the only
+            # "success" it ever had came from the `Video`/`1` rung described
+            # on `_LIBRARY_SHAPES`, which opened nothing. Varying the
+            # terminal is still the most likely answer for a one-user lock --
+            # the account has more terminals than the two this tries -- but
+            # which one is a question for the real device, and
+            # `scripts/ezviz_unlock_probe.py` is what asks it.
             chosen = max(valid, key=lambda t: t["last"])
         else:
             others = [t for t in valid
@@ -619,7 +647,17 @@ def _sent(client, path: str, body: dict, what: str) -> dict:
             f"{detail}".strip()) from exc
 
 
-def _unlock(client, serial: str, bind_code: str) -> None:
+def _unlock(client, serial: str, bind_code: str,
+            lock_type: str = REMOTE_UNLOCK_TYPE) -> None:
+    """
+    The two-call fast path, on the route the device declares.
+
+    `lock_type` is an argument only so `scripts/ezviz_unlock_probe.py` can
+    send this exact payload *without* `type` against a lock that refuses it
+    with one -- a combination nothing has tried, since the shapes that omit
+    `type` are the library's and those send no one-time code either. The
+    app's own callers never pass it; the default is what opens Studio 2.
+    """
     base = f"/v3/iot-feature/action/{serial}/DoorLock/0/DoorLockMgr"
     got = _sent(client, f"{base}/QueryRemoteUnlockRandomCode", {"value": {}},
                 "The one-time code request")
@@ -630,7 +668,7 @@ def _unlock(client, serial: str, bind_code: str) -> None:
     _sent(client, f"{base}/RemoteUnlockReq", {
         "value": {"unLockInfo": {
             "bindCode": bind_code, "randomCode": random_code,
-            "type": REMOTE_UNLOCK_TYPE,
+            **({"type": lock_type} if lock_type else {}),
             "userName": os.environ.get("EZVIZ_EMAIL") or "",
         }}}, "The unlock")
 
@@ -657,10 +695,16 @@ def _library_unlock(client, serial: str, **shape) -> None:
     | `streamToken` | `""` | absent |
 
     Which of those the lock cares about is not known from here, and guessing
-    one at a time is what the last two rounds were. This is the call that was
-    *run against the real lock* and accepted, so it is the rung of last
-    resort rather than a theory: `BK5433491` refused `_unlock()` on every
-    bind tried and opened on this.
+    one at a time is what the last two rounds were.
+
+    **It has never been shown to open anything**, and that sentence replaces
+    one claiming the opposite. What was accepted against the real lock was
+    this call on the library's *own* default route (`Video`/`1`) -- see the
+    note on `_LIBRARY_SHAPES` below -- and that acceptance was the cloud
+    taking a request for a resource the lock does not use as its door, with
+    the bolt never moving. On the route the device declares it is refused
+    like everything else so far, so it stays as a rung of last resort
+    because it is cheap to try, not because it is known to work.
 
     `userName` is the interesting one. `get_latest_terminal_bind()` returns
     the bind **and** that terminal's name together, so here the two always
@@ -698,23 +742,30 @@ def _library_unlock(client, serial: str, **shape) -> None:
 # The library's call in the shapes worth trying, warmest first, keyed because
 # which one opened a lock is remembered per lock.
 #
-# **The first is the one that was run against `BK5433491` and accepted**, and
-# the console says it now gets a *different* refusal from the fast path's --
-# `code 3` / `0x00000003` where ours gets `98324` / `0x00018014` -- so the
-# body is reaching the device differently and two fields are left to vary.
-# `type` is sent by `_unlock()` and by the first shape and is **not** part of
-# the library's own default body at all; the route is what the probe derived
-# from the lock's own `resourceInfos` (`DoorLock`/`0`) against the library's
-# default of `Video`/`1`. Trying them is one press and names the winner,
-# where establishing them one at a time has already cost three rounds.
+# **Both address the route the device itself declares**, `DoorLock`/`0` from
+# the lock's own `resourceInfos`, and differ only in whether `type` is sent.
+#
+# **A third shape used to sit here and it was a lie.** `library-plain` passed
+# `resource_id=None`, which lets the library fall back to its own default
+# route of `Video`/`1` -- a resource `BK5433491` does not use as its door. The
+# cloud answered `meta.code 200`, `_ensure_ok()` was satisfied, `open_door()`
+# reported success and **the bolt never moved**: the kiosk said STUDIO 2
+# OPENED for weeks over a lock that had never once opened. It was worse than
+# useless, because succeeding made it the rung `_via_file()` remembered, so
+# every later press went straight back to it and the two shapes above were
+# never reached again.
+#
+# The lesson is the one this module is built on and it had to be learnt
+# twice: **a 200 is the cloud accepting a request, not a door opening.**
+# There is no feedback from the lock, so the only defence is to address the
+# route the device declares and nothing else. Do not add a rung on a route
+# the lock's own `resourceInfos` does not name, however well it answers.
 _LIBRARY_SHAPES = (
     ("library", "the library's own unlock",
      {"resource_id": "DoorLock", "local_index": "0",
       "lock_type": REMOTE_UNLOCK_TYPE}),
     ("library-notype", "the library's own unlock with no type",
      {"resource_id": "DoorLock", "local_index": "0", "lock_type": None}),
-    ("library-plain", "the library's own unlock on its own route",
-     {"resource_id": None, "local_index": None, "lock_type": None}),
 )
 
 
@@ -804,8 +855,15 @@ def open_door(serial: str = None, where: str = None) -> dict:
     """
     t0 = time.perf_counter()
 
-    def done(ok, detail, technical=""):
+    def done(ok, detail, technical="", via=""):
+        # **`via` names the rung that opened it**, and a success carrying
+        # nothing is how a door that never opened went on reporting that it
+        # had. The kiosk shows `detail` and nothing else, as before; this is
+        # for the console, which until now printed on failure only -- so
+        # success, the one outcome that can be wrong without saying so, was
+        # also the one outcome that recorded nothing.
         return {"ok": ok, "detail": detail, "technical": technical,
+                "via": via,
                 "ms": int((time.perf_counter() - t0) * 1000)}
 
     # **The `.env` fallback applies only when no room was named.** `where`
@@ -840,10 +898,11 @@ def open_door(serial: str = None, where: str = None) -> dict:
             bind_code = _fetch_bind_code(client)
             _save(_bind_file(), bind_code)
 
-        tried, refusal = [], None
+        tried, refusal, won = [], None, ""
         for label, rung in _ladder(client, serial, bind_code):
             try:
                 rung()
+                won = label
                 break
             except _Skip as why:
                 tried.append(f"{label} (skipped: {why})")
@@ -861,7 +920,8 @@ def open_door(serial: str = None, where: str = None) -> dict:
                 f"tried {', '.join(tried) or 'nothing'}"
                 + (f" -- last refusal: {refusal.technical}" if refusal else ""))
 
-        return done(True, f"{where} opened" if where else "Door opened")
+        return done(True, f"{where} opened" if where else "Door opened",
+                    via=won)
     except DoorTrouble as exc:
         return done(False, exc.plain, exc.technical)
     except Exception as exc:                              # noqa: BLE001

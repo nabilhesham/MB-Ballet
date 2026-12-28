@@ -2916,6 +2916,32 @@ def door_target(repo, studio_id=None, session_id=None) -> dict:
     return {"serial": serial, "name": room["name"], "studio_id": room["id"]}
 
 
+def studio_by_label(repo, label: str):
+    """
+    The room somebody means by `label` on a command line: its name
+    ("Studio 2"), a bare number ("2"), or its id. Returns the row or None.
+
+    **Name first, id only as a fallback, and a bare number is a name.** It
+    was the other way round in `scripts/ezviz_signin.py`, which was the same
+    answer right up until the academy relabelled its rooms: the room with id
+    1 is called Studio 2 now, so `--open 1` opened Studio 2 while plainly
+    meaning Studio 1. That is the script somebody runs when a door is
+    already not working, so handing them the wrong room costs a whole round
+    of diagnosis -- which this door has spent several of.
+
+    **Here rather than in either script**, because `scripts/` is deliberately
+    not a package (see CLAUDE.md) and a second copy of this rule in the
+    second script is exactly the drift the first bug was. A question about
+    which room a label means is a question about the timetable, which is
+    what this module is.
+    """
+    rooms = repo.find("studios", {})
+    by_name = {s["name"].casefold(): s for s in rooms}
+    return (by_name.get(label.casefold())
+            or by_name.get(f"studio {label}".casefold())
+            or {str(s["id"]): s for s in rooms}.get(label))
+
+
 def any_room_has_a_lock(repo) -> bool:
     """Has anybody named a lock on a room yet? See door_source()."""
     return repo.exists("studios", {"lock_serial": {"ne": None}})
