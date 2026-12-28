@@ -4408,6 +4408,64 @@ called inside the handler so **the first round trip is one this function
 owns**. `tests/test_startup_explains.py` holds that, including that
 `init_schema()` is never what finds out.
 
+**Startup explained it and mid-shift did not, which is the same wall one
+hour later.** `_connect_or_explain()` only ever guarded the first
+connection, so when one Atlas shard stopped resolving during an afternoon
+every admin screen returned a bare 500: uvicorn printed the eighty-line
+`ServerDescription` dump per request, and the body of a FastAPI 500 is not
+even JSON, so `frontend/src/api.js`'s `api()` fell through to its last
+resort and every screen read **"Could not load: request failed"**. Nothing
+anywhere named the database.
+
+`server.py`'s `_outage_or_raise()` is the boundary, called from inside
+`cache_policy` — *not* a middleware of its own, because the reply must
+carry the same `no-store` every other response does and wrapping
+`call_next` there is what guarantees that without anyone reasoning about
+middleware ordering. A browser free to reuse a 503 would go on saying the
+database is down after it came back.
+
+**Only an outage is caught, and that is the line.** `repo.outage()` answers
+`None` for anything else and the exception goes on exactly as before, so a
+genuine bug keeps its traceback — the one thing a handler written to make
+failures quieter must never do. It answers **503**, not 500: the server is
+up and the database is not, and that difference is actionable in a log
+weeks later.
+
+**One body, two readers**, which is deliberate rather than clever: the
+admin's `api()` throws `data.error`, and the kiosk's `show()` renders a
+verdict out of `granted`/`message`. A reply carrying all three needs no
+change on either surface, and a surface that had to special-case an outage
+would be a second place to get this wrong. `detail` holds the cause and
+`technical` the driver's words — the same split `door.py` makes, and the
+console gets both while the screen gets the sentence.
+
+**`repo.outage()` is the single answer to "is this an outage".** There were
+two: startup's own chain of string tests, and `MongoRepo._translate()`
+recognising one driver class — which is also why `_translate` covered
+`insert_many` and nothing else, so every *read* escaped unclassified. Both
+now ask the one function, and `repo.PLAIN` is the sentence reception reads.
+SQLite always answers `None`, which is a statement and not a gap: it is a
+file on the same disk as the process, so there is no unreachable state to
+be in, and a failure there is the disk itself.
+
+**A failed SRV lookup is a `ConfigurationError`, not a `ConnectionFailure`,
+and that was checked against the driver rather than assumed.**
+`mongodb+srv://` resolves its host list before any socket is opened, so
+pymongo files a DNS failure outside the family every other unreachable case
+belongs to — recognising `ConnectionFailure` alone would have missed
+precisely the failure the academy had. The three causes stay apart because
+they need different actions from different people. An `OperationFailure`
+(not authorised, a bad query) and a non-DNS `ConfigurationError` (a
+malformed URI) are deliberately **not** outages: the database answered, so
+they are faults in this app or its settings and they keep their tracebacks.
+
+**Two of `tests/test_startup_explains.py`'s cases raised `RuntimeError`**
+as a stand-in and passed while asserting on text alone. Now that the cause
+is read off the exception's own type they raise the real classes — the same
+lesson as `tests/test_door.py`'s `_bare_http_error()`, where a test built
+in a shape the library never produces let a bug through two rounds of green
+tests.
+
 **The detail is written here, not by `run_app.py`.** That file logs an
 unhandled exception to `error.log` beside the binary — but uvicorn *catches* a
 lifespan failure, logs "Application startup failed. Exiting." and returns

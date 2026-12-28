@@ -14,10 +14,11 @@ import contextlib
 import datetime
 import os
 import sys
+import textwrap
 
 import uvicorn
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 # Before `import db`, which used to bind its path at import time, and
@@ -261,27 +262,19 @@ def _connect_or_explain():
     except Exception as exc:
         if config.backend() != config.MONGO:
             raise
-        text = str(exc)
         print()
         print("  The database could not be reached, so the system cannot start.")
         print(f"  Trying: {config.describe()}")
         print()
-        if "CERTIFICATE_VERIFY" in text or "SSLCertVerificationError" in text:
-            print("  The security certificate could not be checked. This build is")
-            print("  missing its certificate bundle -- it is a fault in the build,")
-            print("  not in this computer or the network. Build again from a")
-            print("  checkout whose requirements.txt includes certifi.")
-        elif "does not exist" in text or "NXDOMAIN" in text or "SRV" in text:
-            print("  The database's address could not be looked up. Some networks")
-            print("  block the kind of lookup a mongodb+srv:// address needs.")
-            print("  Use the direct mongodb://host1,host2,host3/ form instead --")
-            print("  see .env.example.")
-        else:
-            print("  No answer from the database. Either this computer has no")
-            print("  internet, or its current IP address is not on the Atlas")
-            print("  access list -- that list is per-network, so a machine that")
-            print("  works in one place stops working in another.")
-            print("  Check the internet first, then Atlas -> Network Access.")
+        # The three causes come from data.outage(), which is also what the
+        # HTTP boundary asks mid-shift -- this used to be a second copy of
+        # the same string tests, and a copy is how boot and mid-shift came
+        # to explain the identical failure two different ways.
+        advice = data.outage(exc) or (
+            "No answer from the database. Check the internet first, then "
+            "Atlas -> Network Access.")
+        for line in textwrap.wrap(advice, 68):
+            print(f"  {line}")
         print()
         # Written here rather than left to run_app.py, which never sees this:
         # uvicorn catches a lifespan failure, logs "Application startup
@@ -408,6 +401,56 @@ async def _session_end_watcher(rescan: asyncio.Event):
 HASHED_ASSETS = "/static/app/assets/"
 
 
+def _outage_or_raise(exc):
+    """
+    A database that cannot be reached, answered as a sentence, or re-raised.
+
+    **Startup already did this and mid-shift did not**, which is the whole
+    of the bug: `_connect_or_explain()` turns an unreachable Atlas into
+    three plain lines at boot, while the same failure an hour later -- the
+    academy's DNS stopped resolving one shard mid-afternoon -- escaped every
+    route as a raw `ServerSelectionTimeoutError`. uvicorn printed the
+    eighty-line `ServerDescription` wall per request, and the browser got a
+    bare 500 whose body is not even JSON, so the admin's own fetch wrapper
+    read it as `request failed`. Every admin screen said that and nothing
+    anywhere named the database.
+
+    It is in `cache_policy` rather than a middleware of its own for one
+    reason: this response must carry the same `no-store` the rest do, and
+    wrapping `call_next` here is what guarantees it without anyone having to
+    reason about middleware ordering. The two jobs are both "what is true of
+    every response", which is what this function already is.
+
+    **Only an outage is caught.** `data.outage()` returns None for anything
+    else and the exception goes on exactly as before -- a genuine bug keeps
+    its traceback, which is the one thing that must not be swallowed by a
+    handler written to make failures quieter.
+
+    503, not 500: the server is up and the database is not, and that is a
+    difference somebody reading a log later can act on.
+    """
+    advice = data.outage(exc)
+    if advice is None:
+        raise exc
+    # One line, not a topology dump. The console is where this is acted on,
+    # so it carries the cause and the driver's own words; the screen gets
+    # the sentence. Same split as the door's detail/technical.
+    print(f"  Database unreachable -- {advice}")
+    print(f"  ({exc.__class__.__name__}: {str(exc)[:300]})")
+    # One body, two readers, and that is deliberate rather than clever: the
+    # admin's api() throws `data.error`, and the kiosk's show() renders a
+    # verdict from `granted`/`message` and calls neither of them optional.
+    # A surface that had to special-case an outage would be a second place
+    # for this to be got wrong.
+    return JSONResponse(status_code=503, content={
+        "granted": False,
+        "error": data.PLAIN,
+        "message": data.PLAIN,
+        "detail": advice,
+        "technical": f"{exc.__class__.__name__}: {str(exc)[:300]}",
+    })
+
+
 @app.middleware("http")
 async def cache_policy(request, call_next):
     # A write may have moved the moment a session next ends -- one created in
@@ -422,7 +465,10 @@ async def cache_policy(request, call_next):
     # driving the middleware without starting the app.
     if request.method != "GET" and _rescan is not None:
         _rescan.set()
-    r = await call_next(request)
+    try:
+        r = await call_next(request)
+    except Exception as exc:                              # noqa: BLE001
+        r = _outage_or_raise(exc)
     if request.url.path.startswith(HASHED_ASSETS):
         r.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     else:
