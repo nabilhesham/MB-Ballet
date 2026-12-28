@@ -1005,3 +1005,147 @@ def test_a_network_failure_is_still_the_internet(monkeypatch):
 
     with pytest.raises(OSError):
         door._unlock(Fake(), "BK5433491", "s1u1")
+
+
+class _Refuses:
+    """
+    A lock that refuses `_unlock()` whatever bind it is given -- the academy's
+    second one, as of the console line that prompted this.
+    """
+    def __init__(self, opens_for_library=True):
+        self._t = _terminals("Hassio", "SM-F971B")
+        self._token = {"feature_code": "s0"}
+        self.opens_for_library = opens_for_library
+        self.binds, self.library_calls = [], []
+
+    def get_terminals(self):
+        return self._t
+
+    def _request_json(self, method, path, json_body=None):
+        if "QueryRemoteUnlockRandomCode" in path:
+            return {"meta": {"code": 200}, "data": {"randomCode": "R1"}}
+        self.binds.append(json_body["value"]["unLockInfo"]["bindCode"])
+        raise _bare_http_error()
+
+    def remote_unlock(self, serial, user_id, lock_no, **kw):
+        self.library_calls.append((serial, user_id, lock_no, kw))
+        if not self.opens_for_library:
+            raise _bare_http_error()
+        return True
+
+
+def test_the_library_unlock_is_the_last_rung(monkeypatch, tmp_path):
+    """
+    The one call that was run against `BK5433491` and accepted. It comes last
+    so the two-call fast path still opens Studio 1 in two round trips.
+    """
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.setenv("EZVIZ_EMAIL", "desk@example.com")
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+    client = _Refuses()
+    monkeypatch.setattr(door, "_client", lambda: client)
+
+    got = door.open_door("BK5433491", "Studio 2")
+    assert got["ok"] is True, got
+    assert got["detail"] == "Studio 2 opened"
+
+    # Both of our own binds were tried first, and both were refused.
+    assert client.binds == ["s1u1", "s0u0"], client.binds
+
+    (serial, _user, lock_no, kw), = client.library_calls
+    assert serial == "BK5433491"
+    assert lock_no == door.LOCK_NO == 1
+    assert kw["resource_id"] == "DoorLock" and kw["local_index"] == "0"
+    assert kw["lock_type"] == door.REMOTE_UNLOCK_TYPE
+    # The newest terminal whatever it is called, not the library's "Hassio"
+    # default -- a name works only until somebody renames it.
+    assert kw["terminal_filter_name"] is None
+
+
+def test_a_failure_names_every_attempt(monkeypatch, tmp_path):
+    """
+    A refusal that does not say what it tried cannot be taken further than the
+    sentence it arrives with, which is where the second lock sat for two
+    rounds. Every rung is in `technical`, and so is the last refusal.
+    """
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+    client = _Refuses(opens_for_library=False)
+    monkeypatch.setattr(door, "_client", lambda: client)
+
+    got = door.open_door("BK5433491", "Studio 2")
+    assert got["ok"] is False
+    assert "internet" not in got["detail"], got["detail"]
+    for rung in ("the bind we hold", "the newest terminal's bind",
+                 "the library's own unlock"):
+        assert rung in got["technical"], got["technical"]
+    assert "98324" in got["technical"]
+
+
+def test_a_skipped_rung_says_so_rather_than_looking_tried(monkeypatch, tmp_path):
+    """
+    Two rungs can have nothing to do -- one bind when only one terminal
+    exists, and a library that cannot unlock -- and a report that listed
+    them as attempts would be a worse lie than one that listed none.
+    """
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+
+    class OneTerminal(_Refuses):
+        remote_unlock = None                      # and no library unlock
+
+        def __init__(self):
+            super().__init__()
+            self._t = _terminals("SM-F971B")      # nothing newer to vary to
+            self._token = {"feature_code": "nope"}
+
+    client = OneTerminal()
+    monkeypatch.setattr(door, "_client", lambda: client)
+
+    got = door.open_door("BK5433491", "Studio 2")
+    assert got["ok"] is False
+    assert "internet" not in got["detail"], got["detail"]
+    assert "skipped: same bind" in got["technical"], got["technical"]
+    assert "no remote_unlock" in got["technical"], got["technical"]
+    assert client.binds == ["s0u0"], "the held bind, once, and nothing else"
+
+
+def test_a_pinned_bind_is_never_varied_and_reaches_no_other_rung(
+        monkeypatch, tmp_path):
+    """
+    EZVIZ_BIND_CODE in .env is a statement about which terminal to name, so
+    neither the fallback nor the library's own resolution may overrule it.
+    """
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.setenv("EZVIZ_BIND_CODE", "PINNED")
+    client = _Refuses()
+    monkeypatch.setattr(door, "_client", lambda: client)
+
+    got = door.open_door("BK5433491", "Studio 2")
+    assert got["ok"] is False
+    assert client.binds == ["PINNED"]
+    assert client.library_calls == []
+
+
+def test_the_lock_the_library_opens_is_warm_on_the_next_press(monkeypatch, tmp_path):
+    """
+    Two round trips, not five. Without this, every press of Open Studio 2
+    would re-walk both refusals and a terminal lookup before reaching the
+    rung that works -- with a client standing at the counter.
+    """
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+    client = _Refuses()
+    monkeypatch.setattr(door, "_client", lambda: client)
+
+    assert door.open_door("BK5433491", "Studio 2")["ok"] is True
+    assert len(client.binds) == 2, "both of ours refused on the way there"
+
+    client.binds.clear()
+    assert door.open_door("BK5433491", "Studio 2")["ok"] is True
+    assert client.binds == [], "the remembered rung went first"
+    assert len(client.library_calls) == 2

@@ -3114,6 +3114,56 @@ library never produces, and both the unit and the route test passed that
 way while the academy's second lock went on failing. `tests/test_door.py`
 builds it once, in `_bare_http_error()`.
 
+**Reading the refusal was not opening the lock, and the next log said why
+nothing more could be worked out: it named no attempt.** `Studio 2 did not
+open -- The unlock refused: HTTP 400 {...98324...}` is the whole console
+line, and it cannot say whether the bind fallback ran, which terminal it
+named, or whether there was anything left to vary — so a refusal is now an
+**ordered ladder that reports every rung**, and `technical` reads `tried the
+bind we hold, the newest terminal's bind (skipped: same bind), ... -- last
+refusal: ...`. A skipped rung says so rather than counting as an attempt.
+Two rounds were spent on failures that did not say what they tried; this is
+the correction, and it applies to the next one as much as this.
+
+**The last rung is `pyezvizapi`'s own `remote_unlock()`, because that is the
+call that was run against `BK5433491` and accepted.** The URL is identical
+to `_unlock()`'s — `/v3/iot-feature/action/<serial>/DoorLock/0/DoorLockMgr/
+RemoteUnlockReq` either way — so everything that differs is in the body, and
+five things do:
+
+| field | the library | `_unlock()` |
+|---|---|---|
+| wrapper | `{"unLockInfo": ...}` | `{"value": {"unLockInfo": ...}}` |
+| `userName` | the bind's **own terminal name** | `EZVIZ_EMAIL` |
+| `randomCode` | absent | the one-time code |
+| `lockNo` | explicit (`LOCK_NO`) | absent — the schema defaults it to 1 |
+| `streamToken` | `""` | absent |
+
+`userName` is the one to suspect first: `get_latest_terminal_bind()` returns
+the bind **and** that terminal's name together, so the library's two always
+describe the same terminal, while `_unlock()` pairs whichever bind it holds
+with an email address that is not a terminal at all. Which field the lock
+actually cares about is **not known**, and finding out one at a time is what
+the previous two rounds were — so the rung is the call that is known to
+work, not a theory about why.
+
+It is last so the two-call fast path still opens Studio 1 in two round
+trips, and **the rung that worked is remembered per lock**
+(`_via_file(serial)`, beside that lock's bind), because the bind cache only
+helps a lock a bind opens: without it every press of Open Studio 2 would
+re-walk two refusals and a terminal lookup first — five round trips with
+somebody at the counter. The marker is named under `.bind.` so
+`.gitignore`'s existing family covers it; it holds a label, not a
+credential, and the last thing this section needs is another file the
+patterns miss.
+
+**The library's method is asked for, never assumed**
+(`callable(getattr(client, "remote_unlock", None))`). A rename or removal
+upstream would otherwise raise `AttributeError` straight past every
+`DoorTrouble` handler into the catch-all, and *every* lock in the academy
+would start reporting "check the internet" — which is the exact failure this
+whole section exists to stop. It is a skipped rung instead, named as one.
+
 **The lock is told the unlock came from a bound phone**, which is why a
 terminal has to be named at all. The most recently used real phone on the
 account is picked, skipping this integration's own terminal.

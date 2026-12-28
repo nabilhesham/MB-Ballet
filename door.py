@@ -55,6 +55,11 @@ import config
 # The one the DL05 accepts for a phone-less remote unlock.
 REMOTE_UNLOCK_TYPE = "unLinkIPC"
 
+# Which lock on the device. The academy's DL05 is one lock, and the server's
+# own schema (seen in a rejection body) defaults this to 1 with a minimum of
+# 1 -- a 0 is refused by name, which is how that was established.
+LOCK_NO = 1
+
 # Long enough for two cloud round trips on a slow line, short enough that a
 # receptionist is not left watching a spinner before reaching for the latch.
 TIMEOUT_S = 12
@@ -270,6 +275,34 @@ def bind_file_in_use() -> str:
         except (FileNotFoundError, OSError):
             continue
     return ""
+
+
+def _via_file(serial: str) -> str:
+    """
+    Which rung last opened *this* lock, remembered beside its bind.
+
+    The bind cache only helps a lock that a bind opens. `BK5433491` is opened
+    by the library's own call instead, so without this every press of Open
+    Studio 2 would pay two refusals and a terminal lookup before reaching the
+    rung that works -- five round trips with somebody at the counter, where
+    this whole module is built around two.
+
+    Named under `.bind.` deliberately: `.gitignore` already covers that whole
+    family, and the last thing this section needs is another file it does not
+    match. This one holds a label rather than a credential, but it belongs to
+    the same set.
+    """
+    return _bind_file(serial) + ".via"
+
+
+def _load_via(serial: str) -> str:
+    """The remembered rung, or "" -- a missing or unreadable file is simply
+    no memory, never an error: it is a shortcut, not a requirement."""
+    try:
+        with open(_via_file(serial), encoding="utf-8") as fh:
+            return fh.read().strip()[:40]
+    except Exception:                                     # noqa: BLE001
+        return ""
 
 
 def _load_bind(serial: str = "") -> str | None:
@@ -602,6 +635,118 @@ def _unlock(client, serial: str, bind_code: str) -> None:
         }}}, "The unlock")
 
 
+class _Skip(Exception):
+    """A rung with nothing left to vary. Not a refusal, so it is not reported
+    as one -- it is named in the attempt list and the ladder moves on."""
+
+
+def _library_unlock(client, serial: str) -> None:
+    """
+    The library's own `remote_unlock()`, which is what opened the second lock.
+
+    **The URL is identical to `_unlock()`'s** -- `API_ENDPOINT_IOT_ACTION` +
+    serial + `/DoorLock/0` + `API_ENDPOINT_REMOTE_UNLOCK` is exactly the path
+    above -- so everything that differs is in the body, and five things do:
+
+    | field | here | `_unlock()` |
+    |---|---|---|
+    | wrapper | `{"unLockInfo": ...}` | `{"value": {"unLockInfo": ...}}` |
+    | `userName` | the bind's **own terminal name** | `EZVIZ_EMAIL` |
+    | `randomCode` | absent | the one-time code |
+    | `lockNo` | explicit | absent (the schema defaults it to 1) |
+    | `streamToken` | `""` | absent |
+
+    Which of those the lock cares about is not known from here, and guessing
+    one at a time is what the last two rounds were. This is the call that was
+    *run against the real lock* and accepted, so it is the rung of last
+    resort rather than a theory: `BK5433491` refused `_unlock()` on every
+    bind tried and opened on this.
+
+    `userName` is the interesting one. `get_latest_terminal_bind()` returns
+    the bind **and** that terminal's name together, so here the two always
+    describe the same terminal; `_unlock()` pairs whichever bind it has with
+    the account's email address, which is not a terminal at all.
+
+    `terminal_filter_name=None` asks for the newest terminal whatever it is
+    called, rather than the library's default of `Hassio`: on this account
+    they are the same terminal, and a name works only until somebody renames
+    it.
+    """
+    try:
+        client.remote_unlock(
+            serial,
+            os.environ.get("EZVIZ_EMAIL") or "mb-ballet",   # only a fallback
+            LOCK_NO,
+            resource_id="DoorLock", local_index="0",
+            lock_type=REMOTE_UNLOCK_TYPE,
+            terminal_filter_name=None,
+        )
+    except DoorTrouble:
+        raise
+    except Exception as exc:                              # noqa: BLE001
+        resp = _response_of(exc)
+        if resp is None:
+            raise
+        try:
+            detail = (resp.text or "")[:500]
+        except Exception:                                 # noqa: BLE001
+            detail = ""
+        raise DoorTrouble(
+            "The lock did not open \u2014 open the door by hand",
+            f"the library's unlock refused: HTTP "
+            f"{getattr(resp, 'status_code', '?')} {detail}".strip()) from exc
+
+
+def _ladder(client, serial: str, bind_code: str):
+    """
+    How to try to open this lock, in order, warmest first.
+
+    Each rung raises `DoorTrouble` when the lock refuses it and `_Skip` when
+    there is nothing for it to do. The ladder exists because the academy's
+    two locks do not accept the same thing (see the table in CLAUDE.md) and
+    no single rule covers both -- so the answer is to try, remember, and
+    **say what was tried**, which is the half that was missing: a refusal
+    naming no attempt is why "it still does not open" could not be taken
+    further than the sentence it came with.
+    """
+    def library():
+        # **Asked for rather than assumed.** A library that renamed or
+        # dropped this would otherwise raise AttributeError straight past
+        # every DoorTrouble handler into the catch-all, and every lock in
+        # the academy would start reporting "check the internet" -- the
+        # failure this whole section exists to stop naming for things that
+        # are not it.
+        if not callable(getattr(client, "remote_unlock", None)):
+            raise _Skip("pyezvizapi has no remote_unlock")
+        _library_unlock(client, serial)
+        _save(_via_file(serial), "library")
+
+    # What opened this lock last time goes first, so a lock the library's
+    # call opens is still two round trips rather than five.
+    if _load_via(serial) == "library" and not os.environ.get("EZVIZ_BIND_CODE"):
+        yield "the library's own unlock (remembered)", library
+
+    yield "the bind we hold", lambda: _unlock(client, serial, bind_code)
+
+    # Pinned by hand in .env: that is a statement, so nothing varies it.
+    if os.environ.get("EZVIZ_BIND_CODE"):
+        return
+
+    def newest():
+        # **A different terminal, not the same one again.** This used to
+        # re-run the same rule over the same list and re-pick the identical
+        # bind, so it could not succeed and only spent a round trip.
+        fallback = _fetch_bind_code(client, "newest")
+        if fallback == bind_code:
+            raise _Skip("same bind")
+        _unlock(client, serial, fallback)
+        # Against *this* lock, so the other goes on using what works for it.
+        _save(_bind_file(serial), fallback)
+
+    yield "the newest terminal's bind", newest
+    yield "the library's own unlock", library
+
+
 # ---------------------------------------------------------------- the door
 def open_door(serial: str = None, where: str = None) -> dict:
     """
@@ -667,25 +812,26 @@ def open_door(serial: str = None, where: str = None) -> dict:
             bind_code = _fetch_bind_code(client)
             _save(_bind_file(), bind_code)
 
-        try:
-            _unlock(client, serial, bind_code)
-        except DoorTrouble:
-            # **Retry with a different terminal, not the same one again.**
-            # This used to call `_fetch_bind_code(client)` -- the same rule
-            # over the same terminal list, so it re-picked the identical bind
-            # and the retry could not possibly succeed; it only spent a round
-            # trip. A rejection is a bind this lock does not accept, so the
-            # thing to vary is which terminal it names.
-            if os.environ.get("EZVIZ_BIND_CODE"):
-                raise
-            fallback = _fetch_bind_code(client, "newest")
-            if fallback == bind_code:
-                raise                      # nothing left to vary
-            _unlock(client, serial, fallback)
-            # Cached against *this lock*, not over the shared file, so the
-            # other lock goes on using the terminal that works for it. Only
-            # reached once the unlock above has actually succeeded.
-            _save(_bind_file(serial), fallback)
+        tried, refusal = [], None
+        for label, rung in _ladder(client, serial, bind_code):
+            try:
+                rung()
+                break
+            except _Skip as why:
+                tried.append(f"{label} (skipped: {why})")
+            except DoorTrouble as exc:
+                tried.append(label)
+                refusal = exc
+        else:
+            # Every rung refused. **The report names each one**, because a
+            # failure that does not say what it tried cannot be taken any
+            # further than the sentence it arrives with -- which is exactly
+            # where the second lock sat for two rounds.
+            raise DoorTrouble(
+                refusal.plain if refusal else
+                "The lock did not open \u2014 open the door by hand",
+                f"tried {', '.join(tried) or 'nothing'}"
+                + (f" -- last refusal: {refusal.technical}" if refusal else ""))
 
         return done(True, f"{where} opened" if where else "Door opened")
     except DoorTrouble as exc:
