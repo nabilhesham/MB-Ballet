@@ -1149,3 +1149,55 @@ def test_the_lock_the_library_opens_is_warm_on_the_next_press(monkeypatch, tmp_p
     assert door.open_door("BK5433491", "Studio 2")["ok"] is True
     assert client.binds == [], "the remembered rung went first"
     assert len(client.library_calls) == 2
+
+
+def test_every_library_shape_is_tried_and_the_one_that_works_is_remembered(
+        monkeypatch, tmp_path):
+    """
+    The shapes differ only in whether `type` is sent and which route is used,
+    and the lock answers each differently -- so the ladder tries them in one
+    press rather than one round trip with the academy each, and warms to
+    whichever opened it, not to the first.
+    """
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+
+    class OnlyPlain(_Refuses):
+        """Opens on the library's own route, refuses every other shape."""
+        def remote_unlock(self, serial, user_id, lock_no, **kw):
+            self.library_calls.append(kw)
+            if kw["resource_id"] is None and kw["lock_type"] is None:
+                return True
+            raise _bare_http_error('{"meta":{"code":3}}')
+
+    client = OnlyPlain()
+    monkeypatch.setattr(door, "_client", lambda: client)
+
+    assert door.open_door("BK5433491", "Studio 2")["ok"] is True
+    assert [kw["lock_type"] for kw in client.library_calls] == [
+        door.REMOTE_UNLOCK_TYPE, None, None], client.library_calls
+    assert [kw["resource_id"] for kw in client.library_calls] == [
+        "DoorLock", "DoorLock", None]
+
+    client.library_calls.clear()
+    client.binds.clear()
+    assert door.open_door("BK5433491", "Studio 2")["ok"] is True
+    assert client.binds == [], "no bind rung on a warm lock"
+    assert len(client.library_calls) == 1, "straight to the shape that worked"
+    assert client.library_calls[0]["resource_id"] is None
+
+
+def test_a_total_failure_names_each_shape_apart(monkeypatch, tmp_path):
+    """Three refusals that read the same would be no better than one."""
+    monkeypatch.setenv("EZVIZ_TOKEN_FILE", str(tmp_path / ".ezviz_token.json"))
+    monkeypatch.delenv("EZVIZ_BIND_CODE", raising=False)
+    monkeypatch.delenv("EZVIZ_TERMINAL", raising=False)
+    client = _Refuses(opens_for_library=False)
+    monkeypatch.setattr(door, "_client", lambda: client)
+
+    tech = door.open_door("BK5433491", "Studio 2")["technical"]
+    for label in ("the library's own unlock,",
+                  "the library's own unlock with no type",
+                  "the library's own unlock on its own route"):
+        assert label in tech, tech

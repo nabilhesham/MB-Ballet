@@ -3147,6 +3147,18 @@ actually cares about is **not known**, and finding out one at a time is what
 the previous two rounds were — so the rung is the call that is known to
 work, not a theory about why.
 
+**The library's call has three shapes, because its first one got a
+*different* refusal rather than an open door.** `BK5433491` answers our own
+payload with `98324` / `0x00018014` and the library's with `code 3` /
+`0x00000003`, which is the device rejecting something else about the body —
+so the two fields left to vary are tried in the same press: whether `type`
+is sent at all (`_unlock()` sends `unLinkIPC`, the library's own default
+body has no `type`), and the route (`DoorLock`/`0` from the lock's own
+`resourceInfos` against the library's default `Video`/`1`). Establishing
+those one at a time has already cost three rounds of "still does not open";
+`_LIBRARY_SHAPES` is the list, each rung is named in the failure, and the
+lock warms to whichever opened it rather than to the first.
+
 It is last so the two-call fast path still opens Studio 1 in two round
 trips, and **the rung that worked is remembered per lock**
 (`_via_file(serial)`, beside that lock's bind), because the bind cache only

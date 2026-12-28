@@ -640,7 +640,7 @@ class _Skip(Exception):
     as one -- it is named in the attempt list and the ladder moves on."""
 
 
-def _library_unlock(client, serial: str) -> None:
+def _library_unlock(client, serial: str, **shape) -> None:
     """
     The library's own `remote_unlock()`, which is what opened the second lock.
 
@@ -677,10 +677,8 @@ def _library_unlock(client, serial: str) -> None:
             serial,
             os.environ.get("EZVIZ_EMAIL") or "mb-ballet",   # only a fallback
             LOCK_NO,
-            resource_id="DoorLock", local_index="0",
-            lock_type=REMOTE_UNLOCK_TYPE,
             terminal_filter_name=None,
-        )
+            **shape)
     except DoorTrouble:
         raise
     except Exception as exc:                              # noqa: BLE001
@@ -697,6 +695,29 @@ def _library_unlock(client, serial: str) -> None:
             f"{getattr(resp, 'status_code', '?')} {detail}".strip()) from exc
 
 
+# The library's call in the shapes worth trying, warmest first, keyed because
+# which one opened a lock is remembered per lock.
+#
+# **The first is the one that was run against `BK5433491` and accepted**, and
+# the console says it now gets a *different* refusal from the fast path's --
+# `code 3` / `0x00000003` where ours gets `98324` / `0x00018014` -- so the
+# body is reaching the device differently and two fields are left to vary.
+# `type` is sent by `_unlock()` and by the first shape and is **not** part of
+# the library's own default body at all; the route is what the probe derived
+# from the lock's own `resourceInfos` (`DoorLock`/`0`) against the library's
+# default of `Video`/`1`. Trying them is one press and names the winner,
+# where establishing them one at a time has already cost three rounds.
+_LIBRARY_SHAPES = (
+    ("library", "the library's own unlock",
+     {"resource_id": "DoorLock", "local_index": "0",
+      "lock_type": REMOTE_UNLOCK_TYPE}),
+    ("library-notype", "the library's own unlock with no type",
+     {"resource_id": "DoorLock", "local_index": "0", "lock_type": None}),
+    ("library-plain", "the library's own unlock on its own route",
+     {"resource_id": None, "local_index": None, "lock_type": None}),
+)
+
+
 def _ladder(client, serial: str, bind_code: str):
     """
     How to try to open this lock, in order, warmest first.
@@ -709,22 +730,27 @@ def _ladder(client, serial: str, bind_code: str):
     naming no attempt is why "it still does not open" could not be taken
     further than the sentence it came with.
     """
-    def library():
-        # **Asked for rather than assumed.** A library that renamed or
-        # dropped this would otherwise raise AttributeError straight past
-        # every DoorTrouble handler into the catch-all, and every lock in
-        # the academy would start reporting "check the internet" -- the
-        # failure this whole section exists to stop naming for things that
-        # are not it.
-        if not callable(getattr(client, "remote_unlock", None)):
-            raise _Skip("pyezvizapi has no remote_unlock")
-        _library_unlock(client, serial)
-        _save(_via_file(serial), "library")
+    def library(key, shape):
+        def run():
+            # **Asked for rather than assumed.** A library that renamed or
+            # dropped this would otherwise raise AttributeError straight
+            # past every DoorTrouble handler into the catch-all, and every
+            # lock in the academy would start reporting "check the
+            # internet" -- the failure this whole section exists to stop
+            # naming for things that are not it.
+            if not callable(getattr(client, "remote_unlock", None)):
+                raise _Skip("pyezvizapi has no remote_unlock")
+            _library_unlock(client, serial, **shape)
+            _save(_via_file(serial), key)
+        return run
 
     # What opened this lock last time goes first, so a lock the library's
     # call opens is still two round trips rather than five.
-    if _load_via(serial) == "library" and not os.environ.get("EZVIZ_BIND_CODE"):
-        yield "the library's own unlock (remembered)", library
+    remembered = "" if os.environ.get("EZVIZ_BIND_CODE") else _load_via(serial)
+    for key, label, shape in _LIBRARY_SHAPES:
+        if key == remembered:
+            yield f"{label} (remembered)", library(key, shape)
+            break
 
     yield "the bind we hold", lambda: _unlock(client, serial, bind_code)
 
@@ -744,7 +770,9 @@ def _ladder(client, serial: str, bind_code: str):
         _save(_bind_file(serial), fallback)
 
     yield "the newest terminal's bind", newest
-    yield "the library's own unlock", library
+    for key, label, shape in _LIBRARY_SHAPES:
+        if key != remembered:                 # already tried, first, above
+            yield label, library(key, shape)
 
 
 # ---------------------------------------------------------------- the door
