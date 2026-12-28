@@ -69,9 +69,14 @@ SHEETS = [
     {"kind": "salary", "path": "sheets/August_Salaries_2026.xlsx"},
 ]
 
-# Shades of the logo's purple and pink, so two class groups sitting next to
-# each other in the timetable are tellable apart without inventing a new
-# palette. Cycled per group within a family.
+# One shade per class group, so two sitting next to each other in the
+# timetable are tellable apart. These were picked as shades of the old
+# purple-and-pink logo and are **kept** now that the brand is black: a
+# class colour is signal, not branding -- it is how a roster dot, a
+# calendar block and a card accent say which class this is -- and greying
+# them out would take that away to match a logo nobody is comparing them
+# against. The default for a class with no colour is the brand, which is
+# a different question. Cycled per group within a family.
 SHADES = {
     "Ballet":      ["#87438E", "#9C5AA3", "#6E3474", "#B07AB5", "#5A2A60"],
     "Flexibility": ["#C9679C", "#EAAECA", "#A94E7F", "#D98CB4"],
@@ -178,7 +183,7 @@ def seed_classes_and_sessions(repo, rosters, warn):
 
         for r in rosters:
             for g in r.groups:
-                palette = SHADES.get(g.family, [r.colour or "#87438E"])
+                palette = SHADES.get(g.family, [r.colour or "#141414"])
                 n = shade_used.get(g.family, 0)
                 shade_used[g.family] = n + 1
                 desc = g.title.strip()

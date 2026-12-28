@@ -17,7 +17,7 @@ router = APIRouter()
 class ClassIn(BaseModel):
     name: str
     description: Optional[str] = None
-    colour: str = "#87438E"
+    colour: str = "#141414"
     # The length a session of this class *usually* runs, offered as the
     # starting value in the session form and shown on the class page. It is
     # not the length of any session: that is the session's own field, and
